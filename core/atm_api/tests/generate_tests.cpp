@@ -447,6 +447,9 @@ TEST_CASE("gen.image asks for what it needs before it calls an engine", "[gen][i
   REQUIRE(atm::storage::atomic_write(f.dir / "style.png", std::string("png")));
   CHECK(err(*f.engine, "gen.image", {{"prompt", "a cat"}, {"project", f.project}, {"model", "z-image.turbo-int8"}, {"style_images", json::array({style})}})
             .rule == "E_PARAM"); // style pictures are Krea 2's
+  CHECK(err(*f.engine, "gen.image", {{"prompt", "a cat"}, {"project", f.project}, {"start_image", "C:/no/such.png"}}).rule == "E_PARAM");
+  CHECK(err(*f.engine, "gen.image", {{"prompt", "a cat"}, {"project", f.project}, {"start_image", style}}).rule == "E_PARAM"); // not a picture
+  CHECK(err(*f.engine, "gen.image", {{"prompt", "a cat"}, {"project", f.project}, {"strength", 0.5}}).rule == "E_PARAM");     // nothing to start from
   // Both models and their add-ons are in the catalog, so the engine can download them, and a computer without them is told how.
   const std::string catalog = ok(*f.engine, "models.list", json::object()).dump();
   for (const char *id : {"krea2.turbo-int8", "krea2.realism-v2-lora", "krea2.style-reference-lora", "z-image.turbo-int8", "z-image.turbo-realism-lora"})

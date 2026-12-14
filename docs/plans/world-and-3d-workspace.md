@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) is next.
 
 ## The idea
 
@@ -226,6 +226,13 @@ references -> first frame -> H3 / Singularity with start_image and the cast's re
   image models; the mock engine too. Then a short lab run on this machine, recorded in FILM_LAB.md: strength 0.5-0.85,
   Z-Image against Krea, with and without the entry's portrait as a style image; does the layout survive and does the
   person look like the cast entry? What holds goes into a skill (as an option until it is solid).
+- 4b as built: gen.image `start_image` and `strength` (LoadImage, ImageScale to the size with a centre crop,
+  VAEEncode, KSampler denoise = strength), for both models and with Krea's style pictures. Without width and height
+  it is made at about a megapixel in the start picture's shape. Lab (FILM_LAB.md experiment 56, files in
+  attome-bench\results\lab-4b-guide-to-frame): the layout carries only in a band, Krea 2 about 0.6-0.7 (default 0.65,
+  the most real) and Z-Image about 0.75-0.85 (default 0.8); above it the guide is ignored (the same picture for two
+  different shots), below it the boxes stay. A box has no front (she faced away once): 4c should draw a front mark on
+  a proxy, or say the facing in the words. Faces differ in every picture: identity is the references' job (4c).
 - 4c. A clip made from a shot: the clip keeps the shot's ID; "Generate this shot" (Shot panel, and a Tool for agents)
   renders the guides, makes the first frame from them, and creates the clip with that start_image, the placed cast as
   its Character inputs (references and descriptions into the prompt) and the Sequence's size; the take lands on the

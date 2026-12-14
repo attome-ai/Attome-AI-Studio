@@ -1,5 +1,9 @@
 // gen.image: a still picture from words (Krea 2 Turbo or Z-Image Turbo through the user's ComfyUI), as a PNG file or an asset of the project:
 // cast portraits, locations and first frames for the video models.
+#include <algorithm>
+#include <cmath>
+
+#include "atm/media/media.hpp"
 #include "engine_impl.hpp"
 
 namespace atm::api {
@@ -73,7 +77,29 @@ Result<json> Engine::Impl::gen_image(const json &params) {
       m = &one;
   if (!m)
     return bad_param("model", "must be \"krea2.turbo-int8\" or \"z-image.turbo-int8\"");
-  const int width = params.value("width", 1024), height = params.value("height", 1024);
+  // A picture to start from (image to image): its shape is the default size, about a megapixel.
+  std::string start;
+  double strength = 1.0;
+  int start_w = 0, start_h = 0;
+  if (params.contains("start_image")) {
+    if (!params["start_image"].is_string() || !fs::is_regular_file(to_path(params["start_image"].get<std::string>())))
+      return bad_param("start_image", "must be the path of a picture that exists");
+    start = params["start_image"].get<std::string>();
+    auto info = media::probe(start);
+    if (!info || !info->is_image || info->width <= 0 || info->height <= 0)
+      return bad_param("start_image", "must be a picture (PNG or JPEG)");
+    const double aspect = double(info->width) / double(info->height), mp = 1024.0 * 1024.0;
+    start_w = std::clamp(int(std::lround(std::sqrt(mp * aspect) / 16.0)) * 16, 256, 2048);
+    start_h = std::clamp(int(std::lround(std::sqrt(mp / aspect) / 16.0)) * 16, 256, 2048);
+    // Measured 2026-12-14 on shot guides (FILM_LAB.md, "Guides to a first frame"): Krea 2 keeps the layout up to about 0.7
+    // and is a new picture from 0.75; Z-Image stays a flat drawing of the guide up to 0.7 and keeps the layout to about 0.85.
+    strength = params.value("strength", model_id == kKrea2 ? 0.65 : 0.8);
+    if (strength < 0.05 || strength > 1.0)
+      return bad_param("strength", "must be between 0.05 (keep the picture) and 1 (only its layout's noise is gone: a new picture)");
+  } else if (params.contains("strength")) {
+    return bad_param("strength", "is for start_image: how much of the start picture is drawn again");
+  }
+  const int width = params.value("width", start.empty() ? 1024 : start_w), height = params.value("height", start.empty() ? 1024 : start_h);
   if (width < 256 || height < 256 || width > 2048 || height > 2048 || width % 16 || height % 16)
     return bad_param("width", "and height must be multiples of 16 from 256 to 2048");
   const int steps = params.value("steps", 8);
@@ -162,9 +188,16 @@ Result<json> Engine::Impl::gen_image(const json &params) {
     }
   }
   g["neg"] = node("ConditioningZeroOut", {{"conditioning", positive}});
-  g["lat"] = node(krea ? "EmptyLatentImage" : "EmptySD3LatentImage", {{"width", width}, {"height", height}, {"batch_size", 1}});
+  if (start.empty()) {
+    g["lat"] = node(krea ? "EmptyLatentImage" : "EmptySD3LatentImage", {{"width", width}, {"height", height}, {"batch_size", 1}});
+  } else { // the start picture at the size asked (cropped to its shape), encoded: the sampler draws over it
+    ATM_TRY(std::string uploaded, comfy_upload(start, new_id("i").substr(2, 8) + "_start"));
+    g["start"] = node("LoadImage", {{"image", uploaded}});
+    g["fit"] = node("ImageScale", {{"image", {"start", 0}}, {"upscale_method", "lanczos"}, {"width", width}, {"height", height}, {"crop", "center"}});
+    g["lat"] = node("VAEEncode", {{"pixels", {"fit", 0}}, {"vae", {"vae", 0}}});
+  }
   g["ks"] = node("KSampler", {{"model", model}, {"positive", positive}, {"negative", {"neg", 0}}, {"latent_image", {"lat", 0}}, {"seed", seed},
-                              {"steps", steps}, {"cfg", 1.0}, {"sampler_name", krea ? "euler" : "res_multistep"}, {"scheduler", "simple"}, {"denoise", 1.0}});
+                              {"steps", steps}, {"cfg", 1.0}, {"sampler_name", krea ? "euler" : "res_multistep"}, {"scheduler", "simple"}, {"denoise", strength}});
   g["dec"] = node("VAEDecode", {{"samples", {"ks", 0}}, {"vae", {"vae", 0}}});
   g["save"] = node("SaveImage", {{"images", {"dec", 0}}, {"filename_prefix", "attome/image_" + new_id("i")}});
 
@@ -180,6 +213,10 @@ Result<json> Engine::Impl::gen_image(const json &params) {
     out["realism"] = realism;
   if (!styles.empty())
     out["style_images"] = styles;
+  if (!start.empty()) {
+    out["start_image"] = start;
+    out["strength"] = strength;
+  }
   if (pr) {
     ATM_TRY(json added, media_import({{"project", params["project"]}, {"paths", json::array({output})}}));
     if (added.contains("assets") && added["assets"].is_array() && !added["assets"].empty())
