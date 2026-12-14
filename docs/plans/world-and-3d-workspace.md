@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named).
 
 ## The idea
 
@@ -411,6 +411,30 @@ Blender 5.2 is installed but not needed: the engine can write the stand-in itsel
   - facing and colours: the same as with the box (the words carry them).
   Decision: go for 5c as designed, and the framing words must name the pose (it is the words that make it; the
   figure keeps the size, the place and the props' places true). Strength stays 0.65.
+- 5c-5e as built (2026-12-15).
+  - `gen/stand_in.hpp`: `uses_stand_in` (a character without a model), `stand_in_spec` (the defaults filled in:
+    1.7 m, medium build, short hair, top to the hip, grey clothes), `stand_in_problem` (the rules, G_CAST in
+    check_cast), `stand_in_glb` (the lab's figure in C++: about 30 ellipsoids, tubes and boxes, six colours, as tall as
+    height_m to the top of the hair) in seven poses, and `stand_in_file`, which writes it once under
+    `.attome/stand_ins/<pose>_<hash>.glb` (written beside it and renamed, so the editor and the engine never read
+    half a file). A placement's `pose` is checked in check_world; the stand-in is part of a shot's layout hash.
+  - Tools: character.create / update take `stand_in` (update merges fields and colours; null goes back to the
+    defaults); character.get lists the stand-in in use (null with a model). scene.create place and scene.update move
+    take `pose`; scene.get lists it.
+  - shot.render draws the stand-in in the placement's pose. The framing words name the pose ("Mara is in the middle of
+    the frame, sitting, ..."). And, from experiment 59, a pose sentence goes first in the prompts of the first frame
+    and of the clip: `pose_sentence` ("Mara sits on the bench.", "Mara raises the right hand high, palm open."); a
+    sitting person sits on the nearest prop placed within a metre. shot.render answers it as `poses`. Said only at the
+    end the wide stood 4 of 4; said first with the seat named it sat 4 of 4 and the video held it.
+  - Editor: the cast entry's Properties have a Stand-in section (height, build, hair, top length, five colour
+    swatches) while it has no model; the placement form has a Pose list; the viewport (lineup and scenes) and the
+    Shot views draw the figure. The Scale handle on a stand-in changes its height.
+  - Tests: [world] stand-ins and poses (the Tools, the file and its parts and height, a sitting figure's box lower in
+    the frame, the pose sentence and the seat, Undo, a real model winning), and the rule checks; ux_stand_in.ps1
+    (height typed, hair and top picked, a placement set to sitting, the figure seen in World and Shot; captures looked
+    at). Colours are set through the Tools in the test: the colour picker's popup is not driven.
+  - Left for later: a seat other than the nearest prop (a person sitting on the ground, or on another person's
+    bench), the pose sentence for several people in one shot ordered by who matters, hands and fingers.
 - Not in this step: colours read from the portrait by themselves (could come later from a vision model), hands and
   fingers, a camera move during the shot, image-to-3D models.
 

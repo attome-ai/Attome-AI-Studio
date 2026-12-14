@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "atm/gen/cast.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "atm/gen/world.hpp"
 #include "engine_impl.hpp"
 
@@ -65,7 +66,8 @@ json listed_scene(const std::string &id, const json &scene, const json &cast) {
                           {"name", entry_of(chr).value("name", std::string())},
                           {"kind", entry_of(chr).value("kind", std::string("character"))},
                           {"position", p->value("position", json::array({0.0, 0.0, 0.0}))},
-                          {"turn", p->value("turn", 0.0)}});
+                          {"turn", p->value("turn", 0.0)},
+                          {"pose", p->value("pose", std::string("standing"))}});
   }
   json shots = json::array();
   const json &all = object_at(scene, "shots");
@@ -92,7 +94,12 @@ Result<std::string> set_of(const json &cast, const json &given) {
   return id;
 }
 
-// One placement to add: {entry, position?, turn?}. `slot` places one without a position: in a row along x, 1 m apart.
+bool pose_ok(const json &v) { return v.is_string() && gen::known_pose(v.get<std::string>()); }
+tl::unexpected<Error> bad_pose() {
+  return bad_param("pose", "must be standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down");
+}
+
+// One placement to add: {entry, position?, turn?, pose?}. `slot` places one without a position: in a row along x, 1 m apart.
 Result<json> placement_of(const json &cast, const json &given, double slot) {
   const json &e = given.is_object() ? given.value("entry", json()) : given;
   if (!e.is_string())
@@ -111,6 +118,12 @@ Result<json> placement_of(const json &cast, const json &given, double slot) {
       if (!is_degrees(given["turn"]))
         return bad_param("turn", "must be a number of degrees");
       p["turn"] = given["turn"];
+    }
+    if (given.contains("pose")) {
+      if (!pose_ok(given["pose"]))
+        return bad_pose();
+      if (given["pose"] != "standing")
+        p["pose"] = given["pose"];
     }
   }
   return p;
@@ -286,6 +299,11 @@ Result<json> Engine::Impl::scene_update(const json &params) {
         if (!is_degrees(m["turn"]))
           return bad_param("turn", "must be a number of degrees");
         ops.push_back(set_field(pid, p, "turn", m["turn"]));
+      }
+      if (m.contains("pose")) {
+        if (!pose_ok(m["pose"]))
+          return bad_pose();
+        ops.push_back(set_field(pid, p, "pose", m["pose"]));
       }
     }
   }

@@ -1,4 +1,5 @@
 #include "atm/gen/cast.hpp"
+#include "atm/gen/stand_in.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -192,6 +193,12 @@ void check_cast(const json &cast, std::vector<Problem> &out) {
     }
     if (const auto voice = it->find("voice"); voice != it->end() && !voice->is_null() && cast_voice(*it).empty())
       add("voice", "The voice of " + it.key() + " has no path.", "Give the path of a sound file, or take the voice away.");
+    if (const auto stand = it->find("stand_in"); stand != it->end() && !stand->is_null()) {
+      std::string field;
+      if (const std::string why = stand_in_problem(*stand, &field); !why.empty())
+        add(field.empty() ? "stand_in" : "stand_in/" + field, "The stand-in of " + it.key() + (field.empty() ? "" : ": " + field) + " " + why + ".",
+            "Write it as character.update stand_in takes it, or take it away.");
+    }
     if (const auto model = it->find("model"); model != it->end() && !model->is_null()) {
       if (!model->is_object() || text_at(*model, "path").empty())
         add("model", "The 3D model of " + it.key() + " has no path.", "Write {\"path\": \"cast/name.glb\"}, or take the model away.");

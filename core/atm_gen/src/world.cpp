@@ -1,4 +1,5 @@
 #include "atm/gen/world.hpp"
+#include "atm/gen/stand_in.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -82,8 +83,12 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
 std::string shot_layout(const json &scene, const json &shot, const json &cast) {
   json what = {shot.value("camera", json::object()), shot.value("prompt", std::string()), scene.value("set", json()),
                scene.value("placements", json::object())};
-  for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p)
-    what.push_back(object_at(cast, p->value("entry", std::string()).c_str()).value("model", json()));
+  for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
+    const json &entry = object_at(cast, p->value("entry", std::string()).c_str());
+    what.push_back(entry.value("model", json()));
+    if (uses_stand_in(entry))
+      what.push_back(stand_in_spec(entry)); // its figure: a new colour or height is a new first frame
+  }
   return what.dump();
 }
 
@@ -141,6 +146,9 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
         add(pid + "/position", pid, "The position of " + pid + " must be three numbers, x, y and z in metres.", "Write [0, 0, 0] for the middle of the scene.");
       if (const auto turn = p->find("turn"); turn != p->end() && (!turn->is_number() || !std::isfinite(turn->get<double>())))
         add(pid + "/turn", pid, "The turn of " + pid + " must be a number of degrees.", "0 faces +z; 90 faces +x.");
+      if (const auto pose = p->find("pose"); pose != p->end() && (!pose->is_string() || !known_pose(pose->get<std::string>())))
+        add(pid + "/pose", pid, "The pose of " + pid + " is not one of the poses.",
+            "Use standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down.");
     }
     std::map<std::string, std::string> shot_names;
     for (auto h = object_at(*s, "shots").begin(); h != object_at(*s, "shots").end(); ++h) {

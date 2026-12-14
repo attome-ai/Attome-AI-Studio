@@ -496,20 +496,6 @@ void App::draw_viewport() {
   scene_view_->set_cameras({});
 
   const json &cast = object_in(doc_, "cast");
-  const auto item_of = [&](const std::string &key, const json &entry) {
-    const std::string rel = atm::gen::cast_model(entry);
-    const fs::path raw(std::u8string(rel.begin(), rel.end()));
-    const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
-    const std::u8string u8 = abs.u8string();
-    const json &model = entry["model"];
-    SceneItem item;
-    item.id = key;
-    item.name = entry.value("name", key);
-    item.path.assign(u8.begin(), u8.end());
-    item.scale = model.value("scale", 1.0f);
-    item.up_z = model.value("up", std::string("y")) == "z";
-    return item;
-  };
   std::vector<SceneItem> items;
   int without = 0;
   const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
@@ -524,11 +510,13 @@ void App::draw_viewport() {
           rows.emplace_back(it.key(), &*it);
       std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return lower(a.second->value("name", a.first)) < lower(b.second->value("name", b.first)); });
       for (const auto &[id, entry] : rows) {
-        if (atm::gen::cast_model(*entry).empty()) {
+        SceneItem item;
+        if (!entry_model(*entry, "standing", item)) {
           ++without;
           continue;
         }
-        items.push_back(item_of(id, *entry));
+        item.id = id;
+        items.push_back(std::move(item));
       }
     }
   }

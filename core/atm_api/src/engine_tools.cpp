@@ -654,7 +654,8 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "references":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"label":{"type":"string"}},"required":["path"]}]},"description":"Pictures the model must reproduce: a path, or {path, label, crop: [x, y, w, h] (fractions of the picture), at: seconds (the frame of a video file)}. FOR A PERSON GIVE A TIGHT CROP OF THE FACE with almost no background: the model copies whatever else is in a reference (its wall, its framing) into the film. A frame of a take you like works: path the take's video, at the second, crop the face"},
        "voice":{"type":"string","description":"A sound file: a few seconds of this voice alone"},
        "attributes":{"type":"object","description":"Anything else worth keeping, by name: text, number or yes/no, such as alive: false or age: 34"},
-       "model":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"scale":{"type":"number","exclusiveMinimum":0},"up":{"type":"string","enum":["y","z"]}},"required":["path"]}],"description":"Its 3D model: a glTF 2.0 file (.glb, or a .gltf that holds all its data), copied into the project. scale makes one unit of the file a metre, 1 by default; up is the file's up axis, y by default as glTF writes it"}},
+       "model":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"scale":{"type":"number","exclusiveMinimum":0},"up":{"type":"string","enum":["y","z"]}},"required":["path"]}],"description":"Its 3D model: a glTF 2.0 file (.glb, or a .gltf that holds all its data), copied into the project. scale makes one unit of the file a metre, 1 by default; up is the file's up axis, y by default as glTF writes it"},
+       "stand_in":{"type":"object","description":"For a character without a 3D model: the simple figure that stands for it in the scenes and the guides a shot is made from (a real model, when given, is drawn instead). Every field may be left out","properties":{"height_m":{"type":"number","minimum":0.4,"maximum":2.5,"description":"Default 1.7"},"build":{"type":"string","enum":["slim","medium","broad"]},"hair":{"type":"string","enum":["none","short","shoulder","long"]},"top_length":{"type":"string","enum":["hip","knee"],"description":"knee: a coat or a dress to the knees"},"colours":{"type":"object","description":"Each \"#rrggbb\", as the picture should show them: skin, hair, top, bottom, shoes","properties":{"skin":{"type":"string"},"hair":{"type":"string"},"top":{"type":"string"},"bottom":{"type":"string"},"shoes":{"type":"string"}}}}}},
        "required":["project","name"]})",
      &Impl::character_create},
     {"character.update", "cast", true,
@@ -666,7 +667,8 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "name":{"type":"string"},"kind":{"type":"string","enum":["character","location","prop"]},"description":{"type":"string"},"personality":{"type":"string"},
        "references":{"type":"array","description":"As in character.create: paths or {path, label, crop, at}"},"add_references":{"type":"array","description":"As in character.create"},"remove_references":{"type":"array"},
        "voice":{"type":["string","null"]},"attributes":{"type":"object"},
-       "model":{"description":"As in character.create; or {scale, up} to change those of the model it has; null takes the model away"}},"required":["project","character"]})",
+       "model":{"description":"As in character.create; or {scale, up} to change those of the model it has; null takes the model away"},
+       "stand_in":{"type":["object","null"],"description":"As in character.create; the fields given are changed (colours one by one), null takes it back to the defaults"}},"required":["project","character"]})",
      &Impl::character_update},
     {"character.delete", "cast", true, "Take an entry out of the cast. Refused while a clip's workflow reads it (a Character node). "
      "Its placements in the scenes go with it, and a scene it is the set of has no set then, all in one edit.",
@@ -704,16 +706,18 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "name":{"type":"string"},"set":{"type":"string","description":"A location of the cast, by name or ID"},
        "place":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"entry":{"type":"string","description":"A cast entry, by name or ID"},
          "position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"x, y, z in metres; y is up, the ground is y 0"},
-         "turn":{"type":"number","description":"Degrees around the up axis; 0 faces +z (towards the default camera), 90 faces +x"}},"required":["entry"]}]}}},
+         "turn":{"type":"number","description":"Degrees around the up axis; 0 faces +z (towards the default camera), 90 faces +x"},
+         "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"],"description":"A person's pose: their stand-in figure takes it and the framing words of a shot say it (a real model is not posed, but the words still say it). Default standing"}},"required":["entry"]}]}}},
        "required":["project","name"]})",
      &Impl::scene_create},
     {"scene.update", "world", true,
      "Change a scene in one edit: name, set (null takes it away), place adds placements as in scene.create, move changes them "
-     "({placement: plc_ ID, position?, turn?}), unplace takes them out (a plc_ ID, or a cast entry: all of its placements).",
+     "({placement: plc_ ID, position?, turn?, pose?}), unplace takes them out (a plc_ ID, or a cast entry: all of its placements).",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},
        "name":{"type":"string"},"set":{"type":["string","null"]},
        "place":{"type":"array","description":"As in scene.create"},
-       "move":{"type":"array","items":{"type":"object","properties":{"placement":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"}},"required":["placement"]}},
+       "move":{"type":"array","items":{"type":"object","properties":{"placement":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},
+         "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]}},"required":["placement"]}},
        "unplace":{"type":"array","items":{"type":"string"}}},"required":["project","scene"]})",
      &Impl::scene_update},
     {"scene.delete", "world", true, "Take a scene out of the project, with its placements and its shots.",
@@ -745,8 +749,8 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"}},"required":["project","shot"]})",
      &Impl::shot_delete},
     {"shot.render", "world", false,
-     "Draw a shot's guides from its camera, as the Shot workspace's Camera view shows it: colour.png (each model in its colours, plain light, "
-     "a grey ground), depth.png (near is light) and one mask per placement (white where it is seen), in <project>/.attome/guides/<shot>/, "
+     "Draw a shot's guides from its camera, as the Shot workspace's Camera view shows it: colour.png (each model in its colours, a person "
+     "without a model as a stand-in figure in the placement's pose, plain light, a grey ground), depth.png (near is light) and one mask per placement (white where it is seen), in <project>/.attome/guides/<shot>/, "
      "written over each time. The answer lists each placement with how much of the frame it covers and its box in the frame (0..1), so you can "
      "check who is in the shot and how big before generating. width and height: default the Sequence's frame.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},

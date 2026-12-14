@@ -2,11 +2,13 @@
 // (core/atm_gen cast.hpp). An entry is read from the project as it is; every change is one of the engine's character.* Tools.
 #include "app_support.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <imgui.h>
 #include "atm/base/profiler.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "uidriver.hpp"
 
 namespace atm::editor {
@@ -216,9 +218,95 @@ void App::ask_cast_model() {
 void App::cast_set_model(const json &model) {
   if (selected_entity_.empty())
     return;
+  const json &entry = object_in(object_in(doc_, "cast"), selected_entity_.c_str());
+  if (atm::gen::uses_stand_in(entry) && model.is_object() && model.size() == 1 && model.contains("scale")) {
+    // The viewport's Scale on a stand-in: the person is taller or shorter, not a model in other units.
+    const double height = atm::gen::stand_in_spec(entry)["height_m"].get<double>() * model["scale"].get<double>();
+    cast_set_stand_in({{"height_m", std::round(std::clamp(height, 0.4, 2.5) * 100.0) / 100.0}});
+    return;
+  }
   json done;
   if (rpc("character.update", {{"project", project_path_}, {"character", selected_entity_}, {"model", model}}, done))
     refresh();
+}
+
+void App::cast_set_stand_in(const json &stand_in) {
+  if (selected_entity_.empty())
+    return;
+  json done;
+  if (rpc("character.update", {{"project", project_path_}, {"character", selected_entity_}, {"stand_in", stand_in}}, done))
+    refresh();
+}
+
+// A person without a model of their own is drawn as a simple figure: its height, build, hair and colours.
+void App::draw_stand_in_form(const json &entry) {
+  const json spec = atm::gen::stand_in_spec(entry);
+  section_label("STAND-IN");
+  ImGui::PushStyleColor(ImGuiCol_Text, hexv(look::fg3));
+  ImGui::TextWrapped("Drawn until a model is chosen: shots get the height, place and colours from it.");
+  ImGui::PopStyleColor();
+  // Height
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Height (m)");
+  ImGui::SameLine(110.0f);
+  if (!ImGui::IsAnyItemActive())
+    stand_in_height_ = spec["height_m"].get<float>();
+  ImGui::SetNextItemWidth(70.0f);
+  ImGui::InputFloat("##stand_in_height", &stand_in_height_, 0.0f, 0.0f, "%.2f");
+  ui_mark("field:stand_in_height");
+  if (ImGui::IsItemDeactivatedAfterEdit() && stand_in_height_ >= 0.4f && stand_in_height_ <= 2.5f)
+    pending_ = [this, h = std::round(double(stand_in_height_) * 100.0) / 100.0] { cast_set_stand_in({{"height_m", h}}); };
+  // Build, hair and the length of the top, as lists.
+  const struct {
+    const char *key, *label;
+    std::vector<std::pair<const char *, const char *>> options;
+  } lists[] = {{"build", "Build", {{"slim", "Slim"}, {"medium", "Medium"}, {"broad", "Broad"}}},
+               {"hair", "Hair", {{"none", "None"}, {"short", "Short"}, {"shoulder", "To the shoulders"}, {"long", "Long"}}},
+               {"top_length", "Top", {{"hip", "To the hip"}, {"knee", "To the knee"}}}};
+  for (const auto &l : lists) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(hexv(look::fg2), "%s", l.label);
+    ImGui::SameLine(110.0f);
+    const std::string now = spec[l.key].get<std::string>();
+    const char *shown = now.c_str();
+    for (const auto &[v, text] : l.options)
+      if (now == v)
+        shown = text;
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo((std::string("##stand_in_") + l.key).c_str(), shown)) {
+      for (const auto &[v, text] : l.options) {
+        if (ImGui::Selectable(text, now == v) && now != v)
+          pending_ = [this, key = std::string(l.key), value = std::string(v)] { cast_set_stand_in({{key, value}}); };
+        ui_mark(std::string("stand_in_") + l.key + ":" + v);
+        if (ImGui::IsItemHovered() && std::string(v) == "knee")
+          ImGui::SetTooltip("A coat or a dress to the knees");
+      }
+      ImGui::EndCombo();
+    }
+    ui_mark(std::string("field:stand_in_") + l.key);
+  }
+  // The colours, as the picture should show them.
+  ImGui::TextColored(hexv(look::fg2), "Colours: skin, hair, top, bottom, shoes");
+  static const char *kParts[][2] = {{"skin", "Skin"}, {"hair", "Hair"}, {"top", "Top"}, {"bottom", "Bottom"}, {"shoes", "Shoes"}};
+  for (int i = 0; i < 5; ++i) {
+    const std::string key = kParts[i][0];
+    const std::string hex_now = spec["colours"][key].get<std::string>();
+    float rgb[3];
+    for (int k = 0; k < 3; ++k)
+      rgb[k] = float(std::stoi(hex_now.substr(size_t(1 + k * 2), 2), nullptr, 16)) / 255.0f;
+    if (i > 0)
+      ImGui::SameLine(0.0f, 6.0f);
+    ImGui::ColorEdit3(("##stand_in_colour_" + key).c_str(), rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+    ui_mark("field:stand_in_colour_" + key);
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+      ImGui::SetTooltip("%s", kParts[i][1]);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      char hex[8];
+      std::snprintf(hex, sizeof hex, "#%02x%02x%02x", int(std::lround(rgb[0] * 255.0f)), int(std::lround(rgb[1] * 255.0f)), int(std::lround(rgb[2] * 255.0f)));
+      pending_ = [this, key, v = std::string(hex)] { cast_set_stand_in({{"colours", {{key, v}}}}); };
+    }
+  }
+  ImGui::Spacing();
 }
 
 void App::picture_strip(const std::vector<PicTile> &pics, std::string &remove, const char *add_mark, const std::function<void()> &add) {
@@ -573,6 +661,8 @@ void App::draw_cast_inspector() {
       }
     }
     ImGui::Spacing();
+    if (atm::gen::uses_stand_in(entry))
+      draw_stand_in_form(entry);
   }
 
   // anything else worth keeping: a name and a plain value

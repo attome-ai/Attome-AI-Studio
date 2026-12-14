@@ -7,6 +7,7 @@
 #include <set>
 
 #include "atm/gen/cast.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "engine_impl.hpp"
 #include "frames.hpp"
 
@@ -24,8 +25,26 @@ json listed(const std::string &id, const json &entry) {
               {"references", entry.contains("references") && entry["references"].is_array() ? entry["references"] : json::array()},
               {"voice", gen::cast_voice(entry).empty() ? json(nullptr) : json(gen::cast_voice(entry))},
               {"attributes", entry.contains("attributes") && entry["attributes"].is_object() ? entry["attributes"] : json::object()},
-              {"model", entry.contains("model") && entry["model"].is_object() ? entry["model"] : json(nullptr)}};
+              {"model", entry.contains("model") && entry["model"].is_object() ? entry["model"] : json(nullptr)},
+              {"stand_in", gen::uses_stand_in(entry) ? gen::stand_in_spec(entry) : json(nullptr)}};
   return out;
+}
+
+// A stand_in as given, checked; `base` is what it is merged onto (character.update: the entry's own; colours merge too).
+Result<json> stand_in_of(const json &given, json base) {
+  std::string field;
+  if (const std::string why = gen::stand_in_problem(given, &field); !why.empty())
+    return fail(ErrorCode::InvalidArgument, "G_CAST", "stand_in" + (field.empty() ? std::string() : "." + field) + " " + why + ".", {},
+                "Give {height_m, build, hair, top_length, colours: {skin, hair, top, bottom, shoes}}; every field may be left out.");
+  if (!base.is_object())
+    base = json::object();
+  for (auto it = given.begin(); it != given.end(); ++it) {
+    if (it.key() == "colours" && base.contains("colours") && base["colours"].is_object())
+      base["colours"].update(*it);
+    else
+      base[it.key()] = *it;
+  }
+  return base;
 }
 
 tl::unexpected<Error> no_such(const std::string &who) {
@@ -250,6 +269,10 @@ Result<json> Engine::Impl::character_create(const json &params) {
     ATM_TRY(json kept, cast_keep_model(*pr, params["model"]));
     entry["model"] = std::move(kept);
   }
+  if (params.contains("stand_in") && !params["stand_in"].is_null()) {
+    ATM_TRY(json stand, stand_in_of(params["stand_in"], json::object()));
+    entry["stand_in"] = std::move(stand);
+  }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", pr->doc.root().value("id", std::string()) + "/cast/$new:c"}, {"value", std::move(entry)}}})},
                                                   {"label", "Add " + *name + " to the cast"}}}}));
@@ -366,6 +389,15 @@ Result<json> Engine::Impl::character_update(const json &params) {
     } else {
       ATM_TRY(json kept, cast_keep_model(*pr, params["model"]));
       set("model", std::move(kept));
+    }
+  }
+  if (params.contains("stand_in")) {
+    if (params["stand_in"].is_null()) {
+      if (entry.contains("stand_in"))
+        ops.push_back({{"op", "remove"}, {"path", id + "/stand_in"}});
+    } else {
+      ATM_TRY(json stand, stand_in_of(params["stand_in"], entry.value("stand_in", json::object())));
+      set("stand_in", std::move(stand));
     }
   }
   if (params.contains("attributes")) {

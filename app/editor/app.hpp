@@ -703,6 +703,11 @@ private:
   bool world_needs_frame_ = false;          // another scene was opened: the World viewport frames it when next drawn
   // What the viewport shows of a scene: its set (not picked) and its placements; `without` counts those with no model.
   std::vector<SceneItem> scene_items(const json &scene, int &without) const;
+  // The model an entry is drawn by, into `item` (path, scale, up): its own, or a person's stand-in figure in `pose`
+  // (written into the project's .attome/stand_ins the first time). False when it has none.
+  bool entry_model(const json &entry, const std::string &pose, SceneItem &item) const;
+  void cast_set_stand_in(const json &stand_in); // character.update stand_in, for the entry selected
+  void draw_stand_in_form(const json &entry);
   // The one SceneView serves World (0), the Shot workspace's free view (1) and its camera view (2): each keeps its own camera.
   void use_view(int owner);
   int view_owner_ = 0;
@@ -772,6 +777,7 @@ private:
   void ask_cast_file(bool voice);
   void ask_cast_model();                                  // a .glb / .gltf file for the open entry's 3D model
   void cast_set_model(const json &model);                 // character.update model: a path, {scale, up}, or null
+  float stand_in_height_ = 1.7f;                          // the stand-in's Height field while it is typed in
   float cast_model_scale_ = 1.0f;                         // the Scale field while it is typed in
   // The user's clip library (library.*), the same in every project.
   json library_items_ = json::array();

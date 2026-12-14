@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include "atm/base/profiler.hpp"
 #include "atm/gen/cast.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "uidriver.hpp"
 #include "viewport.hpp"
 
@@ -62,38 +63,49 @@ void App::world_open_scene(const std::string &id) {
   world_needs_frame_ = true;
 }
 
+bool App::entry_model(const json &entry, const std::string &pose, SceneItem &item) const {
+  const fs::path dir(std::u8string(project_path_.begin(), project_path_.end()));
+  std::string path;
+  if (atm::gen::uses_stand_in(entry)) {
+    path = atm::gen::stand_in_file(dir, entry, pose);
+    item.scale = 1.0f;
+    item.up_z = false;
+  } else {
+    const std::string rel = atm::gen::cast_model(entry);
+    if (rel.empty())
+      return false;
+    const fs::path raw(std::u8string(rel.begin(), rel.end()));
+    const std::u8string u8 = (raw.is_absolute() ? raw : dir / raw).u8string();
+    path.assign(u8.begin(), u8.end());
+    const json &model = entry["model"];
+    item.scale = model.value("scale", 1.0f);
+    item.up_z = model.value("up", std::string("y")) == "z";
+  }
+  item.path = path;
+  item.name = entry.value("name", std::string());
+  return !path.empty();
+}
+
 std::vector<SceneItem> App::scene_items(const json &scene, int &without) const {
   const json &cast = object_in(doc_, "cast");
   std::vector<SceneItem> items;
-  const auto item_of = [&](const std::string &key, const json &entry) {
-    const std::string rel = atm::gen::cast_model(entry);
-    const fs::path raw(std::u8string(rel.begin(), rel.end()));
-    const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
-    const std::u8string u8 = abs.u8string();
-    const json &model = entry["model"];
-    SceneItem item;
-    item.id = key;
-    item.name = entry.value("name", key);
-    item.path.assign(u8.begin(), u8.end());
-    item.scale = model.value("scale", 1.0f);
-    item.up_z = model.value("up", std::string("y")) == "z";
-    item.placed = true;
-    return item;
-  };
-  // The set, around everything and not picked; then each placement where it stands.
+  // The set, around everything and not picked; then each placement where it stands, a person in their pose.
   const std::string set = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string();
-  if (const json &entry = object_in(cast, set.c_str()); !set.empty() && !atm::gen::cast_model(entry).empty()) {
-    SceneItem item = item_of("set:" + set, entry);
+  if (SceneItem item; !set.empty() && entry_model(object_in(cast, set.c_str()), "standing", item)) {
+    item.id = "set:" + set;
+    item.placed = true;
     item.pickable = false;
     items.push_back(std::move(item));
   }
   for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
     const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
-    if (atm::gen::cast_model(entry).empty()) {
+    SceneItem item;
+    if (!entry_model(entry, p->value("pose", std::string("standing")), item)) {
       ++without;
       continue;
     }
-    SceneItem item = item_of(p.key(), entry);
+    item.id = p.key();
+    item.placed = true;
     const json pos = p->value("position", json::array({0.0, 0.0, 0.0}));
     for (int i = 0; i < 3; ++i)
       item.position[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
@@ -364,6 +376,26 @@ void App::draw_placement_form() {
       world_scene_update({{"move", json::array({{{"placement", pid}, {"turn", round_to(t, 0.1)}}})}}, "turn");
     };
   place_form_active_ = active;
+  // A person's pose: their stand-in takes it, and the framing words of a shot say it.
+  const json &entry = object_in(object_in(doc_, "cast"), placement.value("entry", std::string()).c_str());
+  if (entry.value("kind", std::string("character")) == "character") {
+    ImGui::TextColored(hexv(look::fg3), "Pose");
+    const std::string pose = placement.value("pose", std::string("standing"));
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##place_pose", atm::gen::pose_label(pose).c_str())) {
+      for (const std::string_view one : atm::gen::kPoses) {
+        if (ImGui::Selectable(atm::gen::pose_label(one).c_str(), pose == one) && pose != one)
+          pending_ = [this, pid = selected_placement_, v = std::string(one)] {
+            world_scene_update({{"move", json::array({{{"placement", pid}, {"pose", v}}})}}, "pose");
+          };
+        ui_mark("place_pose:" + std::string(one));
+      }
+      ImGui::EndCombo();
+    }
+    ui_mark("field:place_pose");
+    if (ImGui::IsItemHovered() && !atm::gen::uses_stand_in(entry))
+      ImGui::SetTooltip("The words of a shot say the pose; a model of its own is drawn as it is.");
+  }
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
   if (soft_button("place_remove", "Take out of the scene", ImVec2(0.0f, 28.0f)))
     pending_ = [this] { world_unplace(); };

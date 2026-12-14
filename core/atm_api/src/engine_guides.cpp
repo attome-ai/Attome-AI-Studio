@@ -9,6 +9,7 @@
 #include "atm/base/id.hpp"
 #include "atm/gen/cast.hpp"
 #include "atm/gen/models.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "atm/gen/world.hpp"
 #include "atm/media/media.hpp"
 #include "engine_impl.hpp"
@@ -111,7 +112,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
 
   // What stands in the scene: the set, then each placement; an entry with no 3D model is listed as not drawn.
   struct Item {
-    std::string id, entry, name, path, kind;
+    std::string id, entry, name, path, kind, pose;
     bool placement = false, up_z = false;
     float top = 0.0f, bottom = 0.0f; // world heights of the drawn model
     gpu::Vec3 at;
@@ -119,17 +120,26 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   };
   std::vector<Item> items;
   json not_drawn = json::array();
-  const auto item_of = [&](const std::string &id, const std::string &chr, bool placement) -> bool {
+  // A person without a model of their own is drawn by a stand-in figure in the placement's pose (stand_in.hpp).
+  const auto item_of = [&](const std::string &id, const std::string &chr, bool placement, const std::string &pose) -> Result<bool> {
     const json &entry = object_at(cast, chr.c_str());
-    const std::string rel = gen::cast_model(entry);
-    if (rel.empty())
-      return false;
-    const fs::path raw = to_path(rel);
     Item it;
+    if (gen::uses_stand_in(entry)) {
+      std::string why;
+      it.path = gen::stand_in_file(pr->dir, entry, pose, &why);
+      if (it.path.empty())
+        return fail(ErrorCode::IoError, "G_WORLD", why, {}, "Check that the project's folder can be written to.");
+    } else {
+      const std::string rel = gen::cast_model(entry);
+      if (rel.empty())
+        return false;
+      const fs::path raw = to_path(rel);
+      it.path = to_utf8(raw.is_absolute() ? raw : pr->dir / raw);
+    }
     it.id = id;
     it.entry = chr;
     it.name = entry.value("name", chr);
-    it.path = to_utf8(raw.is_absolute() ? raw : pr->dir / raw);
+    it.pose = pose;
     it.kind = entry.value("kind", std::string("character"));
     it.placement = placement;
     const json model = entry.value("model", json::object());
@@ -139,10 +149,11 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     return true;
   };
   if (scene.value("set", json()).is_string())
-    item_of("set", scene["set"].get<std::string>(), false);
+    ATM_CHECK(item_of("set", scene["set"].get<std::string>(), false, "standing"));
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const std::string chr = p->value("entry", std::string());
-    if (!item_of(p.key(), chr, true)) {
+    ATM_TRY(const bool drawn_here, item_of(p.key(), chr, true, p->value("pose", std::string("standing"))));
+    if (!drawn_here) {
       not_drawn.push_back({{"placement", p.key()}, {"entry", chr}, {"name", object_at(cast, chr.c_str()).value("name", chr)}, {"why", "no 3D model"}});
       continue;
     }
@@ -274,7 +285,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   const gpu::Mat4 view_projection = view.projection * view.view;
   const auto screen_y = [&](gpu::Vec3 p) { return (gpu::transform_point(view_projection, p).y + 1.0f) * 0.5f; };
   json placements = json::array();
-  std::string framing;
+  std::string framing, poses;
   for (size_t k = 0; k < drawn.size(); ++k) {
     const Item &it = *drawn[k];
     if (!it.placement)
@@ -305,6 +316,8 @@ Result<json> Engine::Impl::shot_render(const json &params) {
       one["cut_by_edge"] = left == 0 || top == 0 || right == width - 1 || bottom == height - 1;
       std::string words = it.name + " is " + third_words((double(left) + double(right + 1)) * 0.5 / width);
       if (it.kind == "character") {
+        if (const std::string pose = gen::pose_words(it.pose); !pose.empty())
+          words += ", " + pose;
         words += ", " + figure_words(screen_y({it.at.x, it.top, it.at.z}), screen_y({it.at.x, it.bottom, it.at.z}));
         if (const std::string f = facing_words(eye, it.at, it.turn); !f.empty())
           words += ", " + f;
@@ -312,13 +325,30 @@ Result<json> Engine::Impl::shot_render(const json &params) {
       words += ".";
       one["framing"] = words;
       framing += (framing.empty() ? "" : " ") + words;
+      // The pose as a sentence for the start of the prompt; one sitting sits on the nearest thing placed within a metre.
+      if (it.kind == "character" && !gen::pose_words(it.pose).empty()) {
+        std::string seat;
+        float best = 1.0f;
+        for (const Item *other : drawn)
+          if (other != &it && other->placement && other->kind == "prop") {
+            const float d = std::hypot(other->at.x - it.at.x, other->at.z - it.at.z);
+            if (d < best) {
+              best = d;
+              seat = other->name;
+            }
+          }
+        const std::string sentence = gen::pose_sentence(it.name, it.pose, it.pose == "sitting" ? seat : std::string());
+        one["pose"] = it.pose;
+        one["pose_words"] = sentence;
+        poses += (poses.empty() ? "" : " ") + sentence;
+      }
     }
     placements.push_back(std::move(one));
   }
   for (const json &p : not_drawn)
     placements.push_back(json{{"placement", p["placement"]}, {"entry", p["entry"]}, {"name", p["name"]}, {"in_frame", false}, {"not_drawn", p["why"]}});
   json result = {{"shot", ref.shot}, {"scene", ref.scene}, {"name", shot.value("name", std::string())}, {"width", width}, {"height", height},
-                 {"framing", framing},
+                 {"framing", framing}, {"poses", poses},
                  {"lens_mm", lens}, {"colour", to_utf8(dir / "colour.png")}, {"depth", to_utf8(dir / "depth.png")}, {"placements", std::move(placements)}};
   if (!problems.empty())
     result["problems"] = std::move(problems);
@@ -358,12 +388,13 @@ namespace {
 // Where each one in the frame is, in words: plain (each name with its description, for a still model) and with {Name}
 // (which a clip expands from the cast, and follows its changes); the placed cast in the frame that has pictures.
 struct ShotWords {
-  std::string plain, cast;
+  std::string plain, cast, poses; // poses: said first in a prompt (pose_sentence)
   std::vector<std::string> characters;
 };
 
 ShotWords shot_words(const json &guides, const json &cast) {
   ShotWords w;
+  w.poses = guides.value("poses", std::string());
   for (const json &p : guides.value("placements", json::array())) {
     if (!p.value("in_frame", false) || !p.contains("framing"))
       continue;
@@ -439,7 +470,7 @@ Result<json> Engine::Impl::make_shot_frame(const ShotWork &w, const json &params
   const ShotWords words = shot_words(guides, w.cast);
   const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
                                    fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-  json image_params = {{"prompt", w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
+  json image_params = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
   for (const char *key : {"strength", "seed"})
     if (params.contains(key))
       image_params[key] = params[key];
@@ -482,7 +513,7 @@ Result<json> Engine::Impl::shot_frame(const json &params) {
   const ShotWords words = shot_words(guides, w.cast);
   const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
                                    fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-  json image_params = {{"prompt", w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
+  json image_params = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
   for (const char *key : {"strength", "seed"})
     if (params.contains(key))
       image_params[key] = params[key];
@@ -565,7 +596,7 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const std::string first = frame.value("path", std::string());
 
   // 2. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
-  const std::string clip_prompt = w.prompt + (words.cast.empty() ? "" : "\n\n" + words.cast);
+  const std::string clip_prompt = (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.cast.empty() ? "" : "\n\n" + words.cast);
   const json link = {{"id", w.ref.shot}, {"layout", layout}};
   std::string clip = w.shot.value("clip", json()).is_string() ? w.shot["clip"].get<std::string>() : std::string();
   const doc::NodeRef *existing = clip.empty() ? nullptr : w.pr->doc.find(clip);

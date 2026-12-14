@@ -15,7 +15,9 @@
 #include "atm/api/gen_mock.hpp"
 #include "atm/media/media.hpp"
 #include "atm/base/id.hpp"
+#include "atm/gen/stand_in.hpp"
 #include "atm/gen/world.hpp"
+#include "atm/gpu/raster.hpp"
 
 using atm::api::Engine;
 using atm::api::json;
@@ -222,6 +224,9 @@ TEST_CASE("world: what is written wrongly by hand is refused when the project is
   CHECK(patch(json::array({{{"op", "add"}, {"path", scene + "/placements/$new:p"}, {"value", {{"entry", "chr_nobody"}}}}})) == "G_WORLD");
   CHECK(patch(json::array({{{"op", "replace"}, {"path", placement + "/position"}, {"value", "here"}}})) == "G_WORLD");
   CHECK(patch(json::array({{{"op", "replace"}, {"path", placement + "/turn"}, {"value", "left"}}})) == "G_WORLD");
+  CHECK(patch(json::array({{{"op", "add"}, {"path", placement + "/pose"}, {"value", "dancing"}}})) == "G_WORLD");
+  CHECK(patch(json::array({{{"op", "add"}, {"path", mio + "/stand_in"}, {"value", {{"height_m", 9}}}}})) == "G_CAST");
+  CHECK(patch(json::array({{{"op", "add"}, {"path", mio + "/stand_in"}, {"value", {{"colours", {{"top", "red"}}}}}}})) == "G_CAST");
   CHECK(patch(json::array({{{"op", "replace"}, {"path", scene + "/name"}, {"value", ""}}})) == "G_WORLD");
   CHECK(patch(json::array({{{"op", "add"}, {"path", scene + "/set"}, {"value", mio}}})) == "G_WORLD"); // a character is no set
   CHECK(patch(json::array({{{"op", "replace"}, {"path", shot + "/camera/lens_mm"}, {"value", 9000}}})) == "G_WORLD");
@@ -479,4 +484,72 @@ TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked t
   CHECK(!ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}}).contains("sound_clip"));
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
+  World w;
+  // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.
+  w.call("character.update", {{"character", "Mio"}, {"stand_in", {{"height_m", 1.6}, {"hair", "long"}, {"colours", {{"top", "#a51c1a"}}}}}});
+  json mio = w.call("character.get", {{"character", "Mio"}});
+  CHECK(mio["stand_in"]["height_m"] == 1.6);
+  CHECK(mio["stand_in"]["colours"]["top"] == "#a51c1a");
+  CHECK(mio["stand_in"]["colours"]["skin"] == atm::gen::stand_in_spec(json::object())["colours"]["skin"]);
+  w.call("character.update", {{"character", "Mio"}, {"stand_in", {{"colours", {{"hair", "#3e281c"}}}}}});
+  mio = w.call("character.get", {{"character", "Mio"}});
+  CHECK(mio["stand_in"]["colours"]["top"] == "#a51c1a"); // kept
+  CHECK(mio["stand_in"]["colours"]["hair"] == "#3e281c");
+  CHECK(w.fails("character.update", {{"character", "Mio"}, {"stand_in", {{"build", "huge"}}}}).rule == "G_CAST");
+  CHECK(w.call("character.get", {{"character", "Chair"}})["stand_in"].is_null()); // a prop has none
+
+  // The figure as a file: one part per colour, as tall as asked, a new file for another pose.
+  const fs::path project_dir = u8path(w.project);
+  const std::string standing = atm::gen::stand_in_file(project_dir, mio, "standing"), sitting = atm::gen::stand_in_file(project_dir, mio, "sitting");
+  REQUIRE_FALSE(standing.empty());
+  CHECK(standing != sitting);
+  CHECK(atm::gen::stand_in_file(project_dir, mio, "standing") == standing); // made once
+  auto model = atm::gpu::load_gltf(standing);
+  REQUIRE(model);
+  CHECK(model->parts.size() == 6); // skin, hair, eyes, top, bottom, shoes
+  const auto box = atm::gpu::bounds(model->mesh);
+  CHECK(std::abs(box[1].y - 1.6f) < 0.01f); // to the top of the hair
+  CHECK(box[0].y > -0.01f);
+  auto seated = atm::gpu::load_gltf(sitting);
+  REQUIRE(seated);
+  CHECK(atm::gpu::bounds(seated->mesh)[1].y < box[1].y - 0.3f);
+
+  // In a scene: a pose kept on the placement, listed, changed with move.
+  write_box_glb(w.dir / "chair.glb", 0.5f, 0.45f, 0.5f);
+  w.call("character.update", {{"character", "Chair"}, {"model", (w.dir / "chair.glb").string()}});
+  const json scene = w.call("scene.create", {{"name", "Pier"},
+                                             {"place", json::array({{{"entry", "Mio"}, {"position", {0, 0, 0}}, {"pose", "sitting"}},
+                                                                    {{"entry", "Chair"}, {"position", {0.1, 0, -0.3}}}})}});
+  const std::string plc = (*placement_of(scene, "Mio"))["id"];
+  CHECK((*placement_of(scene, "Mio"))["pose"] == "sitting");
+  CHECK(w.fails("scene.update", {{"scene", "Pier"}, {"move", json::array({{{"placement", plc}, {"pose", "flying"}}})}}).code == atm::ErrorCode::InvalidArgument);
+  w.call("shot.create", {{"scene", "Pier"}, {"name", "Wide"}});
+  auto r = w.engine->call("shot.render", {{"project", w.project}, {"shot", "Wide"}, {"width", 320}, {"height", 180}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  REQUIRE(r);
+  INFO(r->dump(2));
+  const json seat = *placement_of(*r, "Mio");
+  CHECK((*r)["poses"] == "Mio sits on the chair."); // said first in the prompts, the seat named
+  CHECK(atm::gen::pose_sentence("Mio", "sitting", "Grandpa's Chair") == "Mio sits on Grandpa's Chair.");
+  CHECK(atm::gen::pose_sentence("Mio", "standing").empty());
+  CHECK(seat["in_frame"] == true); // drawn, though Mio has no model
+  CHECK(seat["framing"].get<std::string>().find("Mio is in the middle of the frame, sitting, ") == 0);
+  w.call("scene.update", {{"scene", "Pier"}, {"move", json::array({{{"placement", plc}, {"pose", "standing"}}})}});
+  const json stood_render = w.call("shot.render", {{"shot", "Wide"}, {"width", 320}, {"height", 180}});
+  const json stood = *placement_of(stood_render, "Mio");
+  CHECK(stood_render["poses"] == "");
+  CHECK(stood["framing"].get<std::string>().find("sitting") == std::string::npos);
+  CHECK(stood["box"][1].get<double>() < seat["box"][1].get<double>() - 0.03); // standing, the head is higher in the frame
+  w.undo();
+  CHECK((*placement_of(w.call("scene.get", {{"scene", "Pier"}}), "Mio"))["pose"] == "sitting");
+  // A model of its own wins over the stand-in.
+  write_box_glb(w.dir / "mio.glb", 0.5f, 1.7f, 0.3f);
+  w.call("character.update", {{"character", "Mio"}, {"model", (w.dir / "mio.glb").string()}});
+  CHECK(w.call("character.get", {{"character", "Mio"}})["stand_in"].is_null());
 }
