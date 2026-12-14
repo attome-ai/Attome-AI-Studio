@@ -47,6 +47,9 @@ public:
   void request_strip(const std::string &path); // frames across the file, for a clip on the timeline
   void request_peaks(const std::string &path); // the waveform of a sound
   void request_beats(const std::string &path); // the beat of a sound
+  // A picture file at up to 1600 x 1600, for a large view; take() gives it under large_key(path).
+  void request_large(const std::string &path);
+  static std::string large_key(const std::string &path) { return "large|" + path; }
   // Moves finished work out; the caller turns it into textures.
   std::vector<std::pair<std::string, Thumb>> take();
   std::vector<std::pair<std::string, Strip>> take_strips();
@@ -56,7 +59,7 @@ public:
 private:
   void run();
   struct Job {
-    int kind = 0; // 0 poster, 1 strip, 2 peaks, 3 beats
+    int kind = 0; // 0 poster, 1 strip, 2 peaks, 3 beats, 4 a large picture
     std::string path;
   };
   void push(int kind, const std::string &path);

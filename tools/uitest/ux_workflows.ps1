@@ -32,16 +32,16 @@ try {
   $run = Invoke-EditorScript -Project $proj -TimeoutSeconds 240 -Script @(
     'wait 1200'
     'click @clip:Shot_1', 'wait 400'
-    'click @mode:Workflows', 'wait 1200'
+    'click @mode:Generate', 'wait 1200'
     'expect @button:wf_add_node'
     'wide @node:generate_video 170'                  # a node is at least 170 points wide: 75 % of its size, where text can be read
     'click @button:wf_add_node', 'wait 500'
     'expect @field:wf_search'
     "shot $work\wf_search.jpg"
     'key Escape', 'wait 300'
-    'click @mode:Video', 'wait 400'
+    'click @mode:Edit', 'wait 400'
     'click @clip:Voice_1', 'wait 400'
-    'click @mode:Workflows', 'wait 1200'
+    'click @mode:Generate', 'wait 1200'
     "shot $work\wf_voice.jpg"
   )
   $failed = $run.Errors

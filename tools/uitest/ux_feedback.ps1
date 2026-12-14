@@ -47,7 +47,7 @@ $run = Invoke-EditorScript -Project $proj -Script @(
   'expect @rail:Media', 'expect @rail:Text', 'expect @rail:Effects', 'expect @rail:Generate', 'expect @rail:Models'
   'absent @rail:Audio', 'absent @rail:Templates', 'absent @rail:Agent'
   'absent @mode:Image', 'absent @mode:Music', 'absent @mode:Code'
-  'expect @mode:Workflows'
+  'expect @mode:Generate'
   'absent @tab:Agent'
   'click @menu:File', 'wait 300'
   "shot $work\ux_menu.jpg"

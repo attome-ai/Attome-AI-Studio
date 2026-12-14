@@ -189,8 +189,23 @@ void App::frame(double dt) {
     draw_toasts();
     return;
   }
-  if (mode_ == 1) { // the workflow editor takes the whole window; the panels of the video editor keep their places
+  if (ws_ == Workspace::World) { // its own dock layout; the panels of the video editor keep their places
+    if (dock_root_)
+      ImGui::DockSpace(dock_root_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
+    draw_world();
+    draw_export();
+    draw_asr_offer();
+    draw_shortcuts_sheet();
+    draw_settings();
+    draw_toasts();
+    run_pending();
+    frame_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
+    return;
+  }
+  if (ws_ == Workspace::Generate) { // the workflow editor takes the whole window; the panels of the video editor keep their places
     ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_KeepAliveOnly);
+    if (world_dock_)
+      ImGui::DockSpace(world_dock_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
     draw_workflows();
     draw_export();
     draw_asr_offer();
@@ -488,8 +503,13 @@ void App::draw_menu() {
       ImGui::Separator();
       ImGui::MenuItem("Profiler", nullptr, &show_profiler_);
       ImGui::Separator();
-      if (ImGui::MenuItem("Reset the panel layout", nullptr, false, open && mode_ == 0))
-        pending_ = [this] { build_layout(dock_root_, true); };
+      if (ImGui::MenuItem("Reset the panel layout", nullptr, false, open && (ws_ == Workspace::Edit || ws_ == Workspace::World)))
+        pending_ = [this] {
+          if (ws_ == Workspace::World)
+            build_layout_world(world_dock_, true);
+          else
+            build_layout(dock_root_, true);
+        };
       if (ImGui::BeginMenu("Interface size")) {
         for (const float v : {0.8f, 1.0f, 1.25f, 1.5f, 2.0f}) {
           char label[24];
@@ -509,8 +529,8 @@ void App::draw_menu() {
     });
     const float menus_end = mx;
 
-    // Mode tabs, centred. Video and Workflows exist so far.
-    static const char *kModes[] = {"Video", "Workflows"};
+    // The workspace tabs, centred. Shot is not built yet.
+    static const char *kModes[] = {"World", "Shot", "Generate", "Edit"};
     const std::span<const char *const> modes = open ? std::span<const char *const>(kModes) : std::span<const char *const>(); // no project: no modes
     float total = 8.0f;
     for (const char *m : modes)
@@ -526,8 +546,8 @@ void App::draw_menu() {
     for (const char *m : modes) {
       const float mw = text_size(m).x + 28.0f;
       const std::string mode_name = m;
-      const bool built = mode_name == "Video" || mode_name == "Workflows";
-      const bool active = mode_name == (mode_ == 1 ? "Workflows" : "Video");
+      const bool built = mode_name != "Shot";
+      const bool active = mode_name == kModes[int(ws_)];
       if (active)
         dl->AddRectFilled(ImVec2(origin.x + x, origin.y + 11.0f), ImVec2(origin.x + x + mw, origin.y + 39.0f),
                           hex(look::raised), 14.0f);
@@ -537,10 +557,17 @@ void App::draw_menu() {
         ImGui::InvisibleButton(m, ImVec2(mw, 28.0f));
         ui_mark("mode:" + mode_name);
         if (!built && ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s mode is not built yet", m);
+          ImGui::SetTooltip("The %s workspace is not built yet: shots with a camera and the cast placed in a set", m);
+        else if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", mode_name == "World" ? "The cast as an outliner: characters, places and props, their pictures and where they are used"
+                                  : mode_name == "Generate" ? "The workflow of the selected clip: the nodes that make its picture and sound"
+                                                            : "The video editor: media, monitor, timeline");
         if (built && open && ImGui::IsItemClicked()) {
-          if (mode_name == "Video") {
-            mode_ = 0;
+          if (mode_name == "Edit") {
+            ws_ = Workspace::Edit;
+          } else if (mode_name == "World") {
+            play(false);
+            ws_ = Workspace::World;
           } else { // the workflow of the selected clip when it has one, else the one that was open, else the first
             const ClipUi *sel = selected();
             open_workflow(sel && sel->is_generative ? sel->id : wf_id_);

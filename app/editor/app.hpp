@@ -35,6 +35,9 @@ struct Fonts {
 };
 inline Fonts g_fonts;
 
+// The picture a cast entry shows on its card: its first reference picture, resolved against the project (app_cast.cpp). Empty when it has none.
+std::string cast_picture_of(const json &entry, const std::string &project);
+
 struct EffectUi { // one effect of a clip or adjustment layer: its ID, the eval::EffectDef id, and its parameters in table order
   std::string id, kind;
   std::string file; // a LUT's .cube path
@@ -73,6 +76,7 @@ struct ClipUi {
   std::string source;                       // the Clip Workflow its Instance was copied from ("shot:<model>")
   std::string prompt;                       // its "prompt" input, when it has one as plain text
   bool has_prompt = false;
+  std::vector<std::string> cast;            // the cast entries it reads: a Character node in its workflow, or {Name} in its prompt
   std::vector<std::string> takes;           // its Takes, oldest first (media_ref.take_order)
   std::string selected_take;
   bool locked = false;                      // the selected Take is pinned: the clip is never regenerated
@@ -479,8 +483,10 @@ private:
   std::map<std::string, int64_t> pushed_view_, pushed_next_; // clips drawn slid aside by a drag: now, and from the next frame
   TrackLanding drag_land_;               // where the clip being dragged lands
   bool drag_landed_ = false;             // false while a press on a clip has not moved it
-  // Workflows mode
-  int mode_ = 0;                       // 0: the video editor; 1: the workflow editor
+  // The workspaces, the tabs at the top: World (the cast as an Outliner, an asset view, its properties), Shot (not built yet), Generate (the
+  // workflow editor, the whole window) and Edit (the video editor). World and Edit each have their own dock layout, kept in the .ini.
+  enum class Workspace { World, Shot, Generate, Edit };
+  Workspace ws_ = Workspace::Edit;
   // The Workflow Canvas, beyond one node at a time: a search for a node to add, several nodes selected, a clipboard of nodes.
   struct WfSearch {
     bool open = false, focus = false;
@@ -645,7 +651,8 @@ private:
   void sync_pick_preview();      // every frame: the Monitor shows the preview, or goes back to the film
   void restore_preview();        // the Monitor shows the film itself again
   // The Cast panel (rail tab 9): the characters, places and props of the project (atm_gen cast.hpp).
-  std::string cast_sel_, cast_look_, cast_manner_, dialog_cast_picture_, dialog_cast_voice_;
+  // selected_entity_: the cast entry that is selected, in the Outliner (World) or the Cast panel (Edit); one selection for both.
+  std::string selected_entity_, cast_look_, cast_manner_, dialog_cast_picture_, dialog_cast_voice_;
   char cast_name_[128] = {}, cast_attr_name_[64] = {}, cast_attr_value_[160] = {};
   int cast_kind_ = 0; // 0 character, 1 place, 2 prop
   int cast_tab_ = 0, niche_tab_ = 0, models_tab_ = 0; // the chip chosen in the Cast, Niches and Models panels; 0 is All
@@ -656,6 +663,20 @@ private:
   bool cast_editing_ = false, cast_dirty_ = false;
   std::vector<std::pair<std::string, std::string>> cast_attrs_; // the attributes of the open entry, as typed
   void draw_cast_panel();
+  // The World workspace (app_world.cpp): the cast as an Outliner on the left, the selected entry's pictures in the middle (the 3D viewport
+  // later), its Properties on the right. It has its own dock space and layout; the selection is selected_entity_, shared with the Cast panel.
+  void draw_world();
+  void build_layout_world(unsigned dock_id, bool force = false);
+  void draw_outliner();
+  void draw_asset_view();
+  void draw_world_properties();
+  void world_select(const std::string &id); // selects the entry, as a click in the Outliner does
+  void world_delete_entity();               // takes the selected entry out of the cast (Undo brings it back)
+  bool entity_lit(const ClipUi &c) const;   // the timeline outlines the clip: it uses the cast entry picked in the Cast panel
+  unsigned world_dock_ = 0;
+  bool world_layout_done_ = false, outliner_focused_ = false;
+  char outliner_filter_[64] = {};
+  bool outliner_closed_[3] = {}; // the Characters, Places and Props groups folded
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.
   struct PicTile {
     std::string key, path, tip;
@@ -671,7 +692,7 @@ private:
   void cast_open(const std::string &id);
   void cast_new(int kind);
   void cast_save();
-  void cast_delete();
+  bool cast_delete(); // false when the engine refused (a clip's Character node reads the entry)
   void cast_add_file(const std::string &path, bool voice);
   void ask_cast_file(bool voice);
   // The user's clip library (library.*), the same in every project.

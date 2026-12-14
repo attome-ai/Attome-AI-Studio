@@ -70,7 +70,7 @@ void App::cast_open(const std::string &id) {
   if (!cast.contains(id))
     return;
   const json &e = cast[id];
-  cast_sel_ = id;
+  selected_entity_ = id;
   cast_editing_ = true;
   cast_dirty_ = false;
   copy_to(cast_name_, sizeof cast_name_, e.value("name", std::string()));
@@ -87,7 +87,7 @@ void App::cast_open(const std::string &id) {
 
 void App::cast_new(int kind) {
   cast_pending_pictures_.clear();
-  cast_sel_.clear();
+  selected_entity_.clear();
   cast_editing_ = true;
   cast_dirty_ = true;
   cast_kind_ = kind;
@@ -112,51 +112,52 @@ void App::cast_save() {
     if (!name.empty())
       attributes[name] = typed(value);
   json done;
-  if (cast_sel_.empty()) {
+  if (selected_entity_.empty()) {
     if (!rpc("character.create", {{"project", project_path_}, {"name", cast_name_}, {"kind", kKinds[cast_kind_]}, {"description", cast_look_},
                                   {"personality", cast_manner_}, {"attributes", attributes}, {"references", cast_pending_pictures_}},
              done))
       return;
     cast_pending_pictures_.clear();
-    cast_sel_ = done.value("character", std::string());
+    selected_entity_ = done.value("character", std::string());
   } else {
-    const json &before = object_in(object_in(object_in(doc_, "cast"), cast_sel_.c_str()), "attributes");
+    const json &before = object_in(object_in(object_in(doc_, "cast"), selected_entity_.c_str()), "attributes");
     for (auto it = before.begin(); it != before.end(); ++it) // an attribute taken out of the list is taken out of the entry
       if (!attributes.contains(it.key()))
         attributes[it.key()] = nullptr;
-    if (!rpc("character.update", {{"project", project_path_}, {"character", cast_sel_}, {"name", cast_name_}, {"kind", kKinds[cast_kind_]},
+    if (!rpc("character.update", {{"project", project_path_}, {"character", selected_entity_}, {"name", cast_name_}, {"kind", kKinds[cast_kind_]},
                                   {"description", cast_look_}, {"personality", cast_manner_}, {"attributes", attributes}},
              done))
       return;
   }
   refresh();
-  cast_open(cast_sel_);
+  cast_open(selected_entity_);
   say(std::string("Saved \"") + cast_name_ + "\"", false, true);
 }
 
-void App::cast_delete() {
-  if (cast_sel_.empty())
-    return;
+bool App::cast_delete() {
+  if (selected_entity_.empty())
+    return false;
   json done;
-  if (!rpc("character.delete", {{"project", project_path_}, {"character", cast_sel_}}, done))
-    return;
-  cast_sel_.clear();
+  if (!rpc("character.delete", {{"project", project_path_}, {"character", selected_entity_}}, done))
+    return false;
+  selected_entity_.clear();
   cast_editing_ = false;
   refresh();
+  return true;
 }
 
 // A picture or a voice sample for the entry that is open: the engine copies the file into the project.
 void App::cast_add_file(const std::string &path, bool voice) {
   if (path.empty())
     return;
-  if (cast_sel_.empty()) { // not saved yet: a picture waits for the save, a voice cannot
+  if (selected_entity_.empty()) { // not saved yet: a picture waits for the save, a voice cannot
     if (!voice && cast_editing_ && std::find(cast_pending_pictures_.begin(), cast_pending_pictures_.end(), path) == cast_pending_pictures_.end()) {
       cast_pending_pictures_.push_back(path);
       thumbs_.request(path);
     }
     return;
   }
-  json params = {{"project", project_path_}, {"character", cast_sel_}};
+  json params = {{"project", project_path_}, {"character", selected_entity_}};
   if (voice)
     params["voice"] = path;
   else
@@ -247,7 +248,8 @@ void App::picture_strip(const std::vector<PicTile> &pics, std::string &remove, c
 // nothing open, a dropped picture makes a new entry named after the file (a place or a prop in those chips), ready to be renamed. What is
 // taken is removed from `files`; the rest is imported as media as before.
 void App::route_dropped_pictures(std::vector<std::string> &files) {
-  if (files.empty() || (rail_tab_ != 9 && rail_tab_ != 8))
+  const bool world = ws_ == Workspace::World; // the Outliner is the cast too
+  if (files.empty() || (!world && rail_tab_ != 9 && rail_tab_ != 8))
     return;
   const auto is_picture = [](const std::string &file) {
     std::string ext = std::filesystem::path(std::u8string(file.begin(), file.end())).extension().string();
@@ -260,7 +262,7 @@ void App::route_dropped_pictures(std::vector<std::string> &files) {
       rest.push_back(file);
       continue;
     }
-    if (rail_tab_ == 8) {
+    if (!world && rail_tab_ == 8) {
       if (niche_editing_)
         niche_add_image(file);
       else
@@ -270,12 +272,12 @@ void App::route_dropped_pictures(std::vector<std::string> &files) {
     } else {
       const std::string stem = std::filesystem::path(std::u8string(file.begin(), file.end())).stem().string();
       json done;
-      if (rpc("character.create", {{"project", project_path_}, {"name", stem.empty() ? std::string("New") : stem}, {"kind", kKinds[cast_tab_ >= 1 && cast_tab_ <= 3 ? cast_tab_ - 1 : 0]},
+      if (rpc("character.create", {{"project", project_path_}, {"name", stem.empty() ? std::string("New") : stem}, {"kind", kKinds[!world && cast_tab_ >= 1 && cast_tab_ <= 3 ? cast_tab_ - 1 : 0]},
                                    {"references", json::array({file})}},
               done)) {
         refresh();
         cast_open(done.value("character", std::string()));
-        set_pick("cast", cast_sel_);
+        set_pick("cast", selected_entity_);
         say("Added \"" + stem + "\" to the cast from the picture. Rename it and say how it looks.", false, true);
       }
     }
@@ -284,7 +286,7 @@ void App::route_dropped_pictures(std::vector<std::string> &files) {
 }
 
 // The picture an entry shows on its card: its first reference picture, resolved against the project.
-static std::string cast_picture_of(const json &entry, const std::string &project) {
+std::string cast_picture_of(const json &entry, const std::string &project) {
   const json refs = entry.value("references", json::array());
   if (!refs.is_array() || refs.empty())
     return {};
@@ -299,8 +301,8 @@ static std::string cast_picture_of(const json &entry, const std::string &project
 void App::draw_cast_panel() {
   ATM_PROFILE_SCOPE("ui.cast");
   const json &cast = object_in(doc_, "cast");
-  if (!cast_sel_.empty() && !cast.contains(cast_sel_)) { // gone (an Undo, another session)
-    cast_sel_.clear();
+  if (!selected_entity_.empty() && !cast.contains(selected_entity_)) { // gone (an Undo, another session)
+    selected_entity_.clear();
     cast_editing_ = false;
     if (pick_.kind == "cast")
       clear_pick();
@@ -368,7 +370,7 @@ void App::draw_cast_panel() {
     t.label = std::string("New ") + (k == 0 ? "character" : k == 1 ? "place" : "prop");
     t.tip = "Add a " + std::string(kKindNames[k]) + " to the cast: give it a name, a look, pictures and a voice.";
     t.base = 0x141824;
-    t.selected = picked("cast", "new") && cast_kind_ == k && cast_sel_.empty();
+    t.selected = picked("cast", "new") && cast_kind_ == k && selected_entity_.empty();
     t.art = [](ImDrawList *dl, ImVec2 p, ImVec2 q) { draw_icon_art(dl, p, q, icon::add, look::accent, 34.0f); };
     if (tile_hit(grid, t) != TileHit::none) {
       cast_new(k);
@@ -387,14 +389,14 @@ void App::draw_cast_inspector() {
     clear_pick();
     return;
   }
-  if (!cast_sel_.empty() && pick_.id == "new")
-    pick_.id = cast_sel_; // a new entry was saved: it is the picked one now
+  if (!selected_entity_.empty() && pick_.id == "new")
+    pick_.id = selected_entity_; // a new entry was saved: it is the picked one now
   if (!begin_card("##pick", cast_name_[0] ? cast_name_ : "New", kKindNames[cast_kind_])) {
     end_card();
     return;
   }
-  const bool saved = !cast_sel_.empty();
-  const json &entry = saved ? cast[cast_sel_] : json::object();
+  const bool saved = !selected_entity_.empty();
+  const json &entry = saved ? cast[selected_entity_] : json::object();
 
   ImGui::PushStyleColor(ImGuiCol_FrameBg, hexv(look::raised));
   section_label("NAME");
@@ -461,7 +463,7 @@ void App::draw_cast_inspector() {
     std::string remove;
     picture_strip(pics, remove, "cast_add_picture", [this] { ask_cast_file(false); });
     if (!remove.empty()) {
-      const std::string id = cast_sel_;
+      const std::string id = selected_entity_;
       pending_ = [this, id, remove] {
         json done;
         if (rpc("character.update", {{"project", project_path_}, {"character", id}, {"remove_references", json::array({remove})}}, done))
@@ -487,7 +489,7 @@ void App::draw_cast_inspector() {
       if (!voice.empty()) {
         ImGui::SameLine(0.0f, 8.0f);
         if (soft_button("cast_voice_remove", "Remove", ImVec2(80.0f, 28.0f))) {
-          const std::string id = cast_sel_;
+          const std::string id = selected_entity_;
           pending_ = [this, id] {
             json done;
             if (rpc("character.update", {{"project", project_path_}, {"character", id}, {"voice", nullptr}}, done))
@@ -555,7 +557,7 @@ void App::draw_cast_inspector() {
   if (soft_button("cast_save", "Save", ImVec2(-1.0f, 30.0f), cast_dirty_, true))
     cast_save();
   if (soft_button("cast_use", "Use in the clip", ImVec2(-1.0f, 30.0f), can_use)) {
-    const std::string id = cast_sel_, clip_id = clip->id;
+    const std::string id = selected_entity_, clip_id = clip->id;
     pending_ = [this, id, clip_id] {
       json done;
       if (rpc("character.use", {{"project", project_path_}, {"clip", clip_id}, {"character", id}}, done)) {

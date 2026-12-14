@@ -459,6 +459,8 @@ void App::draw_timeline() {
         dl->AddRect(ImVec2(x0, ring_top), ImVec2(x1 - 1.0f, ring_bottom), hex(look::accent), attached_sound ? 3.0f : 5.0f, 0, 2.0f);
       else if (picked_.count(c.id)) // the rest of a group
         dl->AddRect(ImVec2(x0, ring_top), ImVec2(x1 - 1.0f, ring_bottom), hex(look::accent, 220), attached_sound ? 3.0f : 5.0f, 0, 2.0f);
+      else if (entity_lit(c)) // it uses the cast entry picked in the Cast panel
+        dl->AddRect(ImVec2(x0 + 1.0f, ring_top + 1.0f), ImVec2(x1 - 2.0f, ring_bottom - 1.0f), hex(look::ok), attached_sound ? 3.0f : 5.0f, 0, 2.0f);
       if (is_selected) // the keys of its effects' parameters: a small diamond at each key time
         for (const EffectUi &fx : c.effects)
           for (const eval::Curve &curve : fx.curve)

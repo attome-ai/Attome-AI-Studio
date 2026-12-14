@@ -22,6 +22,7 @@
 #include "atm/base/id.hpp"
 #include "atm/base/profiler.hpp"
 #include "atm/base/time.hpp"
+#include "atm/gen/cast.hpp"
 #include "atm/gen/graph.hpp"
 #include "atm/gen/keys.hpp"
 #include "atm/gen/library.hpp"
@@ -138,7 +139,7 @@ void App::shutdown() {
 
 bool App::busy() const {
   return playing_ || !drag_id_.empty() || !job_id_.empty() || !niche_job_.empty() || audio_mixer_.busy() || !gen_job_.empty() || std::any_of(toasts_.begin(), toasts_.end(), [](const Toast &t) { return !t.error; }) || box_active_ ||
-         (rail_tab_ == 3 && fx_tab_ == 4 && mode_ == 0) || // the transition cards play
+         (rail_tab_ == 3 && fx_tab_ == 4 && ws_ == Workspace::Edit) || // the transition cards play
          (models_busy_ && (rail_tab_ == 6 || gen_problems_.contains(selected_clip_)));
 }
 
@@ -429,6 +430,24 @@ void App::refresh() {
               c.prompt = prompt->get<std::string>();
               c.has_prompt = true;
             }
+          if (c.is_generative) { // the cast it reads: Character nodes, and {Name} or {Name.part} in its prompt
+            const json &cast = object_in(doc_, "cast");
+            const auto add = [&c](const std::string &id) {
+              if (!id.empty() && std::find(c.cast.begin(), c.cast.end(), id) == c.cast.end())
+                c.cast.push_back(id);
+            };
+            const json &nodes = object_in(object_in(ref, "workflow"), "nodes");
+            for (auto n = nodes.begin(); n != nodes.end(); ++n)
+              if (n->is_object() && n->value("kind", std::string()) == "attome.character")
+                add(n->value("character", std::string()));
+            for (size_t open = c.prompt.find('{'); open != std::string::npos && !cast.empty(); open = c.prompt.find('{', open + 1)) {
+              const size_t close = c.prompt.find('}', open);
+              if (close == std::string::npos)
+                break;
+              const std::string token = c.prompt.substr(open + 1, close - open - 1);
+              add(gen::cast_id(cast, token.substr(0, token.find('.'))));
+            }
+          }
           c.link_group = cit->value("link_group", std::string());
           c.stream = ref.value("stream", std::string());
           c.own_sound = track.kind != "audio" && ref.value("type", std::string()) == "file" && ref.value("has_audio", false) && c.stream != "video" && c.stream != "audio";

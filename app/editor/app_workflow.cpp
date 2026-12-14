@@ -76,7 +76,7 @@ std::string App::wf_base() const { return id_prefix(wf_id_) == "clp" ? wf_id_ + 
 
 void App::open_workflow(const std::string &target) {
   play(false);
-  mode_ = 1;
+  ws_ = Workspace::Generate;
   wf_id_ = target;
   wf_clip_ = id_prefix(target) == "clp" ? target : std::string();
   wf_node_.clear();
@@ -184,7 +184,7 @@ void App::draw_workflow_list(const json &library) {
       gen_models_ = listed.value("models", json::array());
   }
   if (soft_button("wf_back", "<  Back to the timeline", ImVec2(-1.0f, 30.0f)))
-    mode_ = 0;
+    ws_ = Workspace::Edit;
   ImGui::Dummy(ImVec2(0.0f, 10.0f));
   ImGui::PushFont(g_fonts.bold, 15.0f);
   ImGui::TextUnformatted("Workflows");

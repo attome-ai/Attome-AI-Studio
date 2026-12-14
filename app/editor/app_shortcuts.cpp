@@ -19,9 +19,9 @@ void App::shortcuts() {
     return;
   // F6 and Shift+F6 take the keys from panel to panel (Timeline, Media, Monitor, Inspector). In a panel a ring shows the widget the keys are
   // on, the arrows, Tab, Space, Enter, Home and End are the panel's, and every other key is still the editor's. Esc, or a click, gives them back.
-  if (mode_ != 0 || io.MouseClicked[0])
+  if (ws_ != Workspace::Edit || io.MouseClicked[0])
     panel_keys_ = false;
-  if (mode_ == 0) {
+  if (ws_ == Workspace::Edit) {
     static const char *const panels[] = {"Timeline", "Media", "Monitor", "Inspector"};
     static const char *const names[] = {"timeline", "Media panel", "Monitor", "Inspector"};
     ImGuiContext &g = *ImGui::GetCurrentContext();
@@ -61,7 +61,7 @@ void App::shortcuts() {
     }
   }
   const bool panel_keys = panel_keys_;
-  if (mode_ == 1) { // the workflow editor: Delete is for the graph, undo and redo are the project's
+  if (ws_ == Workspace::Generate) { // the workflow editor: Delete is for the graph, undo and redo are the project's
     // F6 and Shift+F6 take the keys from the canvas to the side panel and the list, and round again. In the canvas the arrows, Tab and Home
     // and End choose a node; in the others a ring shows the widget and Dear ImGui's keys work it (as in the video editor). Esc, or a click,
     // goes back to the canvas.
@@ -184,7 +184,21 @@ void App::shortcuts() {
         wf_link_.clear();
         wf_row_.clear();
       } else
-        mode_ = 0;
+        ws_ = Workspace::Edit;
+    }
+    return;
+  }
+  if (ws_ != Workspace::Edit) { // World (Shot is not built): undo and redo are the project's; Delete takes the selected entry out of the cast
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
+      history_step(!io.KeyShift);
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+      history_step(false);
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_entity_.empty() && outliner_focused_)
+      pending_ = [this] { world_delete_entity(); };
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && cast_editing_) { // Esc: nothing selected
+      cast_editing_ = false;
+      selected_entity_.clear();
+      clear_pick();
     }
     return;
   }

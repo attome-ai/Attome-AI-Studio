@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: planned, nothing built yet. Written 2026-12-14. Continue from "Next session" at the bottom.
+Status: Step 1 built 2026-12-14 (not committed yet; see "Step 1: as built"). Step 2 is next. Written 2026-12-14.
 
 ## The idea
 
@@ -40,6 +40,19 @@ image-to-3D models.
    that use it.
 
 No engine or file-format change.
+
+### Step 1: as built
+
+- `App::ws_` (`Workspace::World | Shot | Generate | Edit`) replaced `mode_`; the centred tabs in `draw_menu()`. Shot is shown, not built.
+- World: `app/editor/app_world.cpp`. Its own dock space (`ImHashStr("attome.workspace.world")`, layout in `build_layout_world()`,
+  kept in the .ini); windows Outliner, Asset, Properties. Edit's dock space is kept alive while World is shown. View > Reset the
+  panel layout resets the workspace that is open.
+- The selection is `selected_entity_` (was `cast_sel_`), the same in the Outliner and the Cast panel. `ClipUi::cast` holds the
+  entries a clip reads (Character nodes, `{Name}` in its prompt); the timeline outlines them in green while the entry is picked.
+- The asset view shows reference pictures at up to 1600 px (`Thumbs::request_large`) and the clips that use the entry
+  ("Show them in the timeline" goes to Edit with the entry picked; a clip row opens it there).
+- World keys: Delete (Outliner focused) takes the entry out; the engine refuses while a Character node reads it. Ctrl+Z / Ctrl+Y, Esc.
+- Test: `tools/uitest/ux_world.ps1` (mock engine). The tab marks are now `mode:World|Shot|Generate|Edit`.
 
 ## Step 2: 3D models on cast entries and a 3D viewport
 

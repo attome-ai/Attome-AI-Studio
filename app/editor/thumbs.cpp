@@ -35,6 +35,7 @@ void Thumbs::request(const std::string &path) { push(0, path); }
 void Thumbs::request_strip(const std::string &path) { push(1, path); }
 void Thumbs::request_peaks(const std::string &path) { push(2, path); }
 void Thumbs::request_beats(const std::string &path) { push(3, path); }
+void Thumbs::request_large(const std::string &path) { push(4, path); }
 
 std::vector<std::pair<std::string, Thumb>> Thumbs::take() {
   std::lock_guard lock(mutex_);
@@ -182,9 +183,10 @@ void Thumbs::run() {
     ATM_PROFILE_SCOPE("thumb.make");
     Thumb t;
     t.failed = true;
-    if (media::is_still(path)) {
+    const bool large = job.kind == 4; // a picture for a large view, not a poster frame
+    if (large || media::is_still(path)) {
       // A picture, over a checkerboard where it is transparent.
-      if (auto still = media::read_still(path, 240, 135)) {
+      if (auto still = large ? media::read_still(path, 1600, 1600) : media::read_still(path, 240, 135)) {
         const int w = still->width, h = still->height;
         t.bgrx.resize(size_t(w) * size_t(h) * 4);
         media::nv12_to_bgrx(still->nv12.data(), w, h, t.bgrx.data());
@@ -210,7 +212,7 @@ void Thumbs::run() {
       }
     }
     std::lock_guard lock(mutex_);
-    done_.emplace_back(path, std::move(t));
+    done_.emplace_back(large ? large_key(path) : path, std::move(t));
   }
 }
 
