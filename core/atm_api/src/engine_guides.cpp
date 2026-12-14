@@ -446,6 +446,8 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   // 4. Made: a job (jobs.get follows it); the finished clip gets a Take and selects it, the earlier ones stay.
   if (params.value("run", true)) {
     ATM_TRY(json job, gen_run({{"project", project_ref}, {"scope", "selected"}, {"clips", json::array({clip})}}));
+    if (job.contains("job_id")) // as every Tool that starts a job answers (attome call waits for it)
+      answer["job_id"] = job["job_id"];
     answer["job"] = job;
   }
   return answer;

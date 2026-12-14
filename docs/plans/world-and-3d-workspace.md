@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold.
 
 ## The idea
 
@@ -290,6 +290,15 @@ references -> first frame -> H3 / Singularity with start_image and the cast's re
   the result and what it teaches into FILM_LAB.md and the film skill.
 
 Risks and options for later:
+- 4d as run (2026-12-14, FILM_LAB experiment 57, attome-bench/results/lab-4d-shot-proof): one cast entry with a Krea 2
+  portrait and a box model, a lamp post, a wide 35 mm from the front and a 50 mm from her side, shot.generate on both
+  with Singularity V1 at draft size, two rounds. Layout and facing held in 4 of 4 takes, to the end of the video; same
+  coat and hair across the shots (her face too small in the wide at draft size to judge). About 40 s a shot.
+  Problems: words heard in every take, even with "nobody speaks" in the words; the first frame decides more than the
+  words (a gesture it invented stayed for the whole clip; the wide's frames came out half painted). Fixed on the way:
+  shot.generate answers `job_id` at the top level, so `attome call` waits for the video like every other job Tool.
+  Next ideas: let shot.generate make silent shots (no sound, or the sound of the place) and show the first frame for
+  approval before the video in the editor.
 - A box or a rough model gives image to image little to hold: layout and camera carry, the look must come from the
   references. A real 3D model per cast entry (image to 3D, or Blender) makes it better; that is a separate step.
 - If image to image cannot keep the layout at a strength that changes the look enough, a depth ControlNet for Z-Image
