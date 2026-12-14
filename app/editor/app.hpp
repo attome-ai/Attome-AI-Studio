@@ -652,7 +652,7 @@ private:
   void restore_preview();        // the Monitor shows the film itself again
   // The Cast panel (rail tab 9): the characters, places and props of the project (atm_gen cast.hpp).
   // selected_entity_: the cast entry that is selected, in the Outliner (World) or the Cast panel (Edit); one selection for both.
-  std::string selected_entity_, cast_look_, cast_manner_, dialog_cast_picture_, dialog_cast_voice_;
+  std::string selected_entity_, cast_look_, cast_manner_, dialog_cast_picture_, dialog_cast_voice_, dialog_cast_model_;
   char cast_name_[128] = {}, cast_attr_name_[64] = {}, cast_attr_value_[160] = {};
   int cast_kind_ = 0; // 0 character, 1 place, 2 prop
   int cast_tab_ = 0, niche_tab_ = 0, models_tab_ = 0; // the chip chosen in the Cast, Niches and Models panels; 0 is All
@@ -695,6 +695,9 @@ private:
   bool cast_delete(); // false when the engine refused (a clip's Character node reads the entry)
   void cast_add_file(const std::string &path, bool voice);
   void ask_cast_file(bool voice);
+  void ask_cast_model();                                  // a .glb / .gltf file for the open entry's 3D model
+  void cast_set_model(const json &model);                 // character.update model: a path, {scale, up}, or null
+  float cast_model_scale_ = 1.0f;                         // the Scale field while it is typed in
   // The user's clip library (library.*), the same in every project.
   json library_items_ = json::array();
   bool library_stale_ = true;

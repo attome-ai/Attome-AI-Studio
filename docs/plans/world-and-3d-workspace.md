@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built 2026-12-14 (not committed yet; see "Step 1: as built"). Step 2 is next. Written 2026-12-14.
+Status: Step 1 built and committed 2026-12-14; Step 2a (a 3D model on a cast entry) built 2026-12-14; 2b (graphics pipeline in atm_gpu) is next.
 
 ## The idea
 
@@ -59,6 +59,13 @@ No engine or file-format change.
 Engine:
 - Optional field on a cast entry: `"model": {"path": "cast/mio.glb", "scale": 1.0, "up": "y"}`. Extend `check_cast`;
   `character.update` gains `model` / `remove_model`. Tests beside `cast_tests.cpp`.
+
+2a as built: `model` on character.create / character.update is a path or {path, scale, up}; {scale, up} alone re-places
+the model the entry has; null takes it away. Only glTF 2.0 is taken (.glb by its header, or a .gltf whose buffers and images
+are data: URIs; one that reads files beside it is refused with the Blender export hint). `gen::cast_model()`; G_CAST rules
+for model / scale / up. Properties has a 3D MODEL row (Choose / Change, Remove, Scale, Up Y|Z); UI tests pick the file with
+ATTOME_EDITOR_PICK_CAST_MODEL. A model does not change a clip's key (Character node ports do not read it) until Step 4.
+cgltf 1.15 and imguizmo 1.10 (MIT, in the pinned vcpkg baseline) are approved to add to vcpkg.json when 2c uses them.
 
 Viewport (`app/editor/viewport.cpp`, new):
 - glTF via **cgltf** (MIT, vcpkg). Gizmo via **ImGuizmo** (MIT, vcpkg).

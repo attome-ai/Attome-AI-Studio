@@ -649,17 +649,20 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "personality":{"type":"string","description":"How it speaks and behaves; not used for the picture"},
        "references":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"label":{"type":"string"}},"required":["path"]}]},"description":"Pictures the model must reproduce: a path, or {path, label, crop: [x, y, w, h] (fractions of the picture), at: seconds (the frame of a video file)}. FOR A PERSON GIVE A TIGHT CROP OF THE FACE with almost no background: the model copies whatever else is in a reference (its wall, its framing) into the film. A frame of a take you like works: path the take's video, at the second, crop the face"},
        "voice":{"type":"string","description":"A sound file: a few seconds of this voice alone"},
-       "attributes":{"type":"object","description":"Anything else worth keeping, by name: text, number or yes/no, such as alive: false or age: 34"}},
+       "attributes":{"type":"object","description":"Anything else worth keeping, by name: text, number or yes/no, such as alive: false or age: 34"},
+       "model":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"scale":{"type":"number","exclusiveMinimum":0},"up":{"type":"string","enum":["y","z"]}},"required":["path"]}],"description":"Its 3D model: a glTF 2.0 file (.glb, or a .gltf that holds all its data), copied into the project. scale makes one unit of the file a metre, 1 by default; up is the file's up axis, y by default as glTF writes it"}},
        "required":["project","name"]})",
      &Impl::character_create},
     {"character.update", "cast", true,
      "Change an entry of the cast. attributes are merged (null takes one away); references replaces the pictures, add_references adds to them, "
-     "remove_references takes out by path, label or number (from 1); voice: null takes the voice away. Every clip whose workflow reads the entry "
+     "remove_references takes out by path, label or number (from 1); voice: null takes the voice away; model gives it a 3D model, "
+     "model: {scale, up} alone changes how the one it has is placed, model: null takes it away. Every clip whose workflow reads the entry "
      "is then out of date and gen.run makes it again.",
      R"({"type":"object","properties":{"project":{"type":"string"},"character":{"type":"string","description":"Its name or its chr_ ID"},
        "name":{"type":"string"},"kind":{"type":"string","enum":["character","location","prop"]},"description":{"type":"string"},"personality":{"type":"string"},
        "references":{"type":"array","description":"As in character.create: paths or {path, label, crop, at}"},"add_references":{"type":"array","description":"As in character.create"},"remove_references":{"type":"array"},
-       "voice":{"type":["string","null"]},"attributes":{"type":"object"}},"required":["project","character"]})",
+       "voice":{"type":["string","null"]},"attributes":{"type":"object"},
+       "model":{"description":"As in character.create; or {scale, up} to change those of the model it has; null takes the model away"}},"required":["project","character"]})",
      &Impl::character_update},
     {"character.delete", "cast", true, "Take an entry out of the cast. Refused while a clip's workflow reads it (a Character node).",
      R"({"type":"object","properties":{"project":{"type":"string"},"character":{"type":"string","description":"Its name or its chr_ ID"}},"required":["project","character"]})",

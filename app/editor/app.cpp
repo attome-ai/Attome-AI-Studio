@@ -2430,7 +2430,7 @@ namespace {
 
 void App::take_dialog_results() {
   std::vector<std::string> import;
-  std::string out, project, lut, models_folder, input, wf_import, wf_export, niche_video, niche_cookies, cast_picture, cast_voice, niche_picture;
+  std::string out, project, lut, models_folder, input, wf_import, wf_export, niche_video, niche_cookies, cast_picture, cast_voice, cast_model, niche_picture;
   {
     std::lock_guard lock(dialog_mutex_);
     import.swap(dialog_import_);
@@ -2445,6 +2445,7 @@ void App::take_dialog_results() {
     niche_cookies.swap(dialog_niche_cookies_);
     cast_picture.swap(dialog_cast_picture_);
     cast_voice.swap(dialog_cast_voice_);
+    cast_model.swap(dialog_cast_model_);
     niche_picture.swap(dialog_niche_picture_);
   }
   if (!niche_picture.empty())
@@ -2453,6 +2454,8 @@ void App::take_dialog_results() {
     cast_add_file(cast_picture, false);
   if (!cast_voice.empty())
     cast_add_file(cast_voice, true);
+  if (!cast_model.empty())
+    cast_set_model(cast_model);
   if (!niche_cookies.empty())
     niche_cookies_ = niche_cookies;
   if (!niche_video.empty())

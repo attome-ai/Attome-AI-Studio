@@ -4,6 +4,7 @@
 #  - the asset view lists the clips that use the entry (a Character node, or {Name} in the prompt); "Show them in the timeline"
 #    goes to Edit with the entry picked, and its clips are outlined there
 #  - + in a group starts a new entry of that kind; Delete takes the selected entry out and Ctrl+Z brings it back; an entry a clip's Character node reads is kept
+#  - Properties gives an entry a 3D model (.glb), sets its up axis and takes it away (Step 2a)
 #  - World keeps its layout when the workspace is left and opened again
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_world.ps1
@@ -21,6 +22,10 @@ Remove-Item $proj -Recurse -Force -ErrorAction SilentlyContinue
 $pic = Join-Path $work 'mio.png'
 & python -c "from PIL import Image, ImageDraw; im = Image.new('RGB', (600, 800), (40, 70, 120)); d = ImageDraw.Draw(im); d.ellipse((180, 160, 420, 440), fill=(230, 190, 160)); d.rectangle((150, 470, 450, 800), fill=(200, 60, 50)); im.save(r'$pic')"
 
+# A 3D model: the header of a glTF 2.0 binary file is all the engine checks.
+$glb = Join-Path $work 'mio.glb'
+[IO.File]::WriteAllBytes($glb, [byte[]](0x67, 0x6C, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0))
+
 function Write-Params($name, $object) {
   $path = Join-Path $work "$name.json"
   [IO.File]::WriteAllText($path, ($object | ConvertTo-Json -Compress -Depth 6), (New-Object Text.UTF8Encoding($false)))
@@ -28,6 +33,7 @@ function Write-Params($name, $object) {
 }
 
 $env:ATTOME_MOCK_ENGINE = '1'
+$env:ATTOME_EDITOR_PICK_CAST_MODEL = $glb   # the file dialog of "Choose a model..." answers with it
 try {
   $env:ATTOME_ENDPOINT = "\\.\pipe\attome-uitest-setup-$PID"
   try {
@@ -57,9 +63,17 @@ try {
     'expect @asset_picture:1'
     'expect @button:asset_show_all'                   # Shot 1 names {Mio}
     "shot $work\world_mio.jpg"
+    'click @button:cast_model', 'wait 800'
+    'expect @button:cast_model_remove'
+    'inside @button:cast_model_up_z'                 # the placement row fits the Properties panel
+    'click @button:cast_model_up_z', 'wait 600'
+    "shot $work\world_model.jpg"
     'click @outliner:Lamp', 'wait 600'
     'expect @button:asset_show_all'                   # Shot 2 has a Character node for it
     "shot $work\world_lamp.jpg"
+    'click @button:cast_model', 'wait 800'
+    'click @button:cast_model_remove', 'wait 800'
+    'absent @button:cast_model_remove'
     'click @outliner:Harbour', 'wait 400'
     'absent @button:asset_show_all'                   # no clip uses it
     'click @button:outliner_new_prop', 'wait 400'
@@ -86,8 +100,14 @@ try {
     "shot $work\world_again.jpg"
   )
   $failed = $run.Errors
+  if (-not $failed) { # what the project kept: Mio's model, z-up; none for the lamp
+    $m = (Invoke-Attome $run --json call character.get (Write-Params 'get_mio' @{ project = $proj; character = 'Mio' }) | ConvertFrom-Json).result.model
+    $l = (Invoke-Attome $run --json call character.get (Write-Params 'get_lamp' @{ project = $proj; character = 'Lamp' }) | ConvertFrom-Json).result.model
+    if (-not $m -or $m.path -ne 'cast/mio.glb' -or $m.up -ne 'z') { $failed = "Mio's model is not cast/mio.glb, z-up: $($m | ConvertTo-Json -Compress)" }
+    elseif ($l) { $failed = "the lamp's model was not taken away: $($l | ConvertTo-Json -Compress)" }
+  }
   Stop-Daemon $run
-} finally { Remove-Item Env:\ATTOME_MOCK_ENGINE -ErrorAction SilentlyContinue }
+} finally { Remove-Item Env:\ATTOME_MOCK_ENGINE, Env:\ATTOME_EDITOR_PICK_CAST_MODEL -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "FAIL: $failed" -ForegroundColor Red; exit 1 }
 Write-Host "PASS: World shows the cast as an Outliner, selects across panels, finds the clips that use an entry, deletes and undoes (captures in $work)" -ForegroundColor Green

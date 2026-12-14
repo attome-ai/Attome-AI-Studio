@@ -196,6 +196,31 @@ void App::ask_cast_file(bool voice) {
         this, window_, pictures, 2, user_folder(SDL_FOLDER_PICTURES).c_str(), false);
 }
 
+void App::ask_cast_model() {
+  if (const char *picked = std::getenv("ATTOME_EDITOR_PICK_CAST_MODEL")) { // a UI test
+    std::lock_guard lock(dialog_mutex_);
+    dialog_cast_model_ = picked;
+    return;
+  }
+  static const SDL_DialogFileFilter models[] = {{"3D model (glTF)", "glb;gltf"}, {"All files", "*"}};
+  SDL_ShowOpenFileDialog(
+      [](void *self, const char *const *files, int) {
+        App *app = static_cast<App *>(self);
+        std::lock_guard lock(app->dialog_mutex_);
+        if (files && *files)
+          app->dialog_cast_model_ = *files;
+      },
+      this, window_, models, 2, user_folder(SDL_FOLDER_DOCUMENTS).c_str(), false);
+}
+
+void App::cast_set_model(const json &model) {
+  if (selected_entity_.empty())
+    return;
+  json done;
+  if (rpc("character.update", {{"project", project_path_}, {"character", selected_entity_}, {"model", model}}, done))
+    refresh();
+}
+
 void App::picture_strip(const std::vector<PicTile> &pics, std::string &remove, const char *add_mark, const std::function<void()> &add) {
   const float tile = 68.0f;
   const float room = ImGui::GetContentRegionAvail().x;
@@ -499,6 +524,55 @@ void App::draw_cast_inspector() {
       }
       ImGui::Spacing();
     }
+  }
+
+  // its 3D model: the World viewport shows it (a saved entry only: the file goes in with character.update)
+  if (saved) {
+    section_label("3D MODEL");
+    const json model = entry.value("model", json(nullptr));
+    const std::string file = model.is_object() ? model.value("path", std::string()) : std::string();
+    if (file.empty())
+      ImGui::TextColored(hexv(look::fg2), "No 3D model.");
+    else
+      ImGui::TextColored(hexv(look::fg), "%s", file_name(file).c_str());
+    ui_mark("text:cast_model");
+    // The buttons on a line of their own, and the placement below: the Inspector is narrow.
+    if (soft_button("cast_model", file.empty() ? "Choose a model..." : "Change...", ImVec2(0.0f, 28.0f)))
+      ask_cast_model();
+    if (!file.empty()) {
+      ImGui::SameLine(0.0f, 8.0f);
+      if (soft_button("cast_model_remove", "Remove", ImVec2(0.0f, 28.0f)))
+        pending_ = [this] { cast_set_model(nullptr); };
+      // How it is placed: a size (one unit of the file is this many metres) and the axis that points up.
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextColored(hexv(look::fg2), "Scale");
+      ImGui::SameLine(0.0f, 8.0f);
+      if (!ImGui::IsAnyItemActive()) // not while it is typed in
+        cast_model_scale_ = float(model.value("scale", 1.0));
+      ImGui::SetNextItemWidth(64.0f);
+      ImGui::PushStyleColor(ImGuiCol_FrameBg, hexv(look::raised));
+      ImGui::InputFloat("##cast_model_scale", &cast_model_scale_, 0.0f, 0.0f, "%.3g");
+      ImGui::PopStyleColor();
+      ui_mark("field:cast_model_scale");
+      if (ImGui::IsItemDeactivatedAfterEdit() && cast_model_scale_ > 0.0f) {
+        const double scale = cast_model_scale_;
+        pending_ = [this, scale] { cast_set_model({{"scale", scale}}); };
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many metres one unit of the file is. glTF is written in metres: 1 keeps it.");
+      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::TextColored(hexv(look::fg2), "Up");
+      const std::string up = model.value("up", std::string("y"));
+      for (const char *axis : {"y", "z"}) {
+        ImGui::SameLine(0.0f, 6.0f);
+        const std::string mark = std::string("cast_model_up_") + axis;
+        if (soft_button(mark.c_str(), axis[0] == 'y' ? "Y" : "Z", ImVec2(34.0f, 26.0f), true, up == axis) && up != axis) {
+          const std::string to = axis;
+          pending_ = [this, to] { cast_set_model({{"up", to}}); };
+        }
+      }
+    }
+    ImGui::Spacing();
   }
 
   // anything else worth keeping: a name and a plain value

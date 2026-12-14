@@ -2,6 +2,8 @@
 // character, a location or a prop: a description, reference pictures, a voice sample and free attributes, kept once and
 // read by Character nodes. Every change is one project edit, so Undo takes it back and the clips that read the entry
 // are told to be made again.
+#include <cstring>
+#include <fstream>
 #include <set>
 
 #include "atm/gen/cast.hpp"
@@ -21,7 +23,8 @@ json listed(const std::string &id, const json &entry) {
               {"personality", entry.value("personality", std::string())},
               {"references", entry.contains("references") && entry["references"].is_array() ? entry["references"] : json::array()},
               {"voice", gen::cast_voice(entry).empty() ? json(nullptr) : json(gen::cast_voice(entry))},
-              {"attributes", entry.contains("attributes") && entry["attributes"].is_object() ? entry["attributes"] : json::object()}};
+              {"attributes", entry.contains("attributes") && entry["attributes"].is_object() ? entry["attributes"] : json::object()},
+              {"model", entry.contains("model") && entry["model"].is_object() ? entry["model"] : json(nullptr)}};
   return out;
 }
 
@@ -119,6 +122,63 @@ Result<json> Engine::Impl::cast_keep_reference(Project &pr, const json &r) {
   return one;
 }
 
+  // A 3D model as given: a path, or {path, scale?, up?}. The file must be glTF 2.0: a .glb, or a .gltf that holds all its data
+  // (a .gltf that points at .bin or picture files beside it would lose them when it is copied into the project's cast folder).
+  // Returns what the entry keeps: {path (relative to the project), scale, up}.
+Result<json> Engine::Impl::cast_keep_model(Project &pr, const json &given) {
+  const std::string path = given.is_string() ? given.get<std::string>() : given.is_object() ? given.value("path", std::string()) : std::string();
+  if (path.empty())
+    return bad_param("model", "must be the path of a .glb or .gltf file, or {path, scale, up}");
+  double scale = 1.0;
+  std::string up = "y";
+  if (given.is_object()) {
+    if (given.contains("scale")) {
+      if (!given["scale"].is_number() || given["scale"].get<double>() <= 0.0)
+        return bad_param("model.scale", "must be a number above 0 (1 keeps the file's units, which glTF writes in metres)");
+      scale = given["scale"].get<double>();
+    }
+    if (given.contains("up")) {
+      if (!given["up"].is_string() || (given["up"] != "y" && given["up"] != "z"))
+        return bad_param("model.up", "must be \"y\" (glTF's own) or \"z\"");
+      up = given["up"].get<std::string>();
+    }
+  }
+  std::error_code ec;
+  const fs::path raw = to_path(path);
+  const fs::path source = raw.is_absolute() ? raw : pr.dir / raw;
+  if (!fs::is_regular_file(source, ec))
+    return fail(ErrorCode::InvalidArgument, "G_CAST", "The file \"" + path + "\" was not found.", {}, "Give the path of a .glb or .gltf file that exists.");
+  std::string ext = to_utf8(source.extension());
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  const auto not_gltf = [&](const std::string &why) {
+    return fail(ErrorCode::InvalidArgument, "G_CAST", "\"" + path + "\" is not a 3D model the engine reads: " + why + ".", {},
+                "Give a glTF 2.0 file: in Blender, File > Export > glTF 2.0 with the format glTF Binary (.glb).");
+  };
+  std::ifstream in(source, std::ios::binary);
+  if (ext == ".glb") {
+    char head[12] = {};
+    in.read(head, sizeof head);
+    uint32_t version = 0;
+    std::memcpy(&version, head + 4, sizeof version);
+    if (in.gcount() != 12 || std::memcmp(head, "glTF", 4) != 0 || version != 2)
+      return not_gltf("it does not start as a glTF 2.0 binary file does");
+  } else if (ext == ".gltf") {
+    const json doc = json::parse(in, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object() || doc.value("asset", json::object()).value("version", std::string()).rfind("2", 0) != 0)
+      return not_gltf("it is not glTF 2.0 text (its \"asset\" has no version 2.x)");
+    for (const char *list : {"buffers", "images"})
+      for (const json &item : doc.value(list, json::array()))
+        if (const std::string uri = item.is_object() ? item.value("uri", std::string()) : std::string(); !uri.empty() && uri.rfind("data:", 0) != 0)
+          return fail(ErrorCode::InvalidArgument, "G_CAST", "\"" + path + "\" reads another file (" + uri + "), which would not be kept with it.", {},
+                      "Give it as one .glb file: in Blender, File > Export > glTF 2.0 with the format glTF Binary (.glb).");
+  } else {
+    return not_gltf("its name ends in \"" + ext + "\", not .glb or .gltf");
+  }
+  in.close();
+  ATM_TRY(std::string kept, cast_keep_file(pr, to_utf8(source)));
+  return json{{"path", std::move(kept)}, {"scale", scale}, {"up", up}};
+}
+
   // character.list {project, kind?}: every entry of the cast, or those of one kind.
 Result<json> Engine::Impl::character_list(const json &params) {
   ATM_TRY(Project *pr, project(params));
@@ -185,6 +245,10 @@ Result<json> Engine::Impl::character_create(const json &params) {
     if (!params["attributes"].is_object())
       return bad_param("attributes", "must be an object of names and plain values");
     entry["attributes"] = params["attributes"];
+  }
+  if (params.contains("model") && !params["model"].is_null()) {
+    ATM_TRY(json kept, cast_keep_model(*pr, params["model"]));
+    entry["model"] = std::move(kept);
   }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", pr->doc.root().value("id", std::string()) + "/cast/$new:c"}, {"value", std::move(entry)}}})},
@@ -281,6 +345,27 @@ Result<json> Engine::Impl::character_update(const json &params) {
       set("voice", {{"path", std::move(kept)}});
     } else {
       return bad_param("voice", "must be the path of a sound file, or null to take the voice away");
+    }
+  }
+  if (params.contains("model")) {
+    if (params["model"].is_null()) {
+      if (entry.contains("model"))
+        ops.push_back({{"op", "remove"}, {"path", id + "/model"}});
+    } else if (params["model"].is_object() && !params["model"].contains("path") && entry.contains("model") && entry["model"].is_object()) {
+      // {scale?, up?} alone: the same file, placed differently
+      const json &given = params["model"];
+      json merged = entry["model"];
+      if (given.contains("scale") && (!given["scale"].is_number() || given["scale"].get<double>() <= 0.0))
+        return bad_param("model.scale", "must be a number above 0 (1 keeps the file's units, which glTF writes in metres)");
+      if (given.contains("up") && (!given["up"].is_string() || (given["up"] != "y" && given["up"] != "z")))
+        return bad_param("model.up", "must be \"y\" (glTF's own) or \"z\"");
+      for (const char *k : {"scale", "up"})
+        if (params["model"].contains(k))
+          merged[k] = params["model"][k];
+      set("model", std::move(merged));
+    } else {
+      ATM_TRY(json kept, cast_keep_model(*pr, params["model"]));
+      set("model", std::move(kept));
     }
   }
   if (params.contains("attributes")) {

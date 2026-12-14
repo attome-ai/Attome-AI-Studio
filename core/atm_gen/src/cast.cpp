@@ -87,6 +87,13 @@ std::string cast_voice(const json &entry) {
   return voice->is_string() ? voice->get<std::string>() : text_at(*voice, "path");
 }
 
+std::string cast_model(const json &entry) {
+  const auto model = entry.is_object() ? entry.find("model") : entry.end();
+  if (!entry.is_object() || model == entry.end() || !model->is_object())
+    return {};
+  return text_at(*model, "path");
+}
+
 std::string cast_attributes_text(const json &entry) {
   const auto attributes = entry.is_object() ? entry.find("attributes") : entry.end();
   if (!entry.is_object() || attributes == entry.end() || !attributes->is_object())
@@ -185,6 +192,16 @@ void check_cast(const json &cast, std::vector<Problem> &out) {
     }
     if (const auto voice = it->find("voice"); voice != it->end() && !voice->is_null() && cast_voice(*it).empty())
       add("voice", "The voice of " + it.key() + " has no path.", "Give the path of a sound file, or take the voice away.");
+    if (const auto model = it->find("model"); model != it->end() && !model->is_null()) {
+      if (!model->is_object() || text_at(*model, "path").empty())
+        add("model", "The 3D model of " + it.key() + " has no path.", "Write {\"path\": \"cast/name.glb\"}, or take the model away.");
+      else {
+        if (const auto scale = model->find("scale"); scale != model->end() && (!scale->is_number() || scale->get<double>() <= 0.0))
+          add("model/scale", "The scale of the 3D model of " + it.key() + " must be a number above 0.", "1 keeps the file's own units (glTF: metres).");
+        if (const auto up = model->find("up"); up != model->end() && (!up->is_string() || (*up != "y" && *up != "z")))
+          add("model/up", "The up axis of the 3D model of " + it.key() + " must be \"y\" or \"z\".", "glTF files are y-up; use z for a file made z-up.");
+      }
+    }
     if (const auto attributes = it->find("attributes"); attributes != it->end()) {
       if (!attributes->is_object())
         add("attributes", "The attributes of " + it.key() + " must be an object of names and values.", "Write {\"alive\": false, \"age\": 34}.");

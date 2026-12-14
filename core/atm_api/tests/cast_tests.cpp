@@ -161,6 +161,67 @@ TEST_CASE("cast: characters are made, listed, changed and removed, and their fil
   CHECK(bad("name", "") == "G_CAST");
 }
 
+TEST_CASE("cast: an entry can have a 3D model (glTF 2.0), kept in the project, placed by scale and up, and taken away", "[cast][world]") {
+  Stage s;
+  // A .glb starts with "glTF" and version 2; a .gltf is text whose data is inside it (data: URIs).
+  std::string glb = "glTF";
+  const uint32_t head[2] = {2, 12};
+  glb.append(reinterpret_cast<const char *>(head), sizeof head);
+  write(s.dir / "mio.glb", glb);
+  write(s.dir / "lamp.gltf", R"({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 3, "uri": "data:application/octet-stream;base64,AAAA"}]})");
+  write(s.dir / "loose.gltf", R"({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 3, "uri": "loose.bin"}]})");
+  write(s.dir / "old.gltf", R"({"asset": {"version": "1.0"}})");
+  std::string glb1 = "glTF";
+  const uint32_t head1[2] = {1, 12};
+  glb1.append(reinterpret_cast<const char *>(head1), sizeof head1);
+  write(s.dir / "v1.glb", glb1);
+
+  // Given with the entry: the file is copied into the cast folder; scale and up take their defaults.
+  s.call("character.create", {{"name", "Mio"}, {"model", s.file("mio.glb")}});
+  json got = s.call("character.get", {{"character", "Mio"}});
+  CHECK(got["model"] == json({{"path", "cast/mio.glb"}, {"scale", 1.0}, {"up", "y"}}));
+  CHECK(fs::exists(fs::path(s.project) / "cast" / "mio.glb"));
+  CHECK(atm::gen::cast_model(s.call("character.list", json::object())["cast"][0]) == "cast/mio.glb");
+
+  // Given later, as {path, scale, up}; a .gltf that holds its data is taken.
+  s.call("character.create", {{"name", "Lamp"}, {"kind", "prop"}});
+  CHECK(s.call("character.get", {{"character", "Lamp"}})["model"].is_null());
+  got = s.call("character.update", {{"character", "Lamp"}, {"model", {{"path", s.file("lamp.gltf")}, {"scale", 0.01}, {"up", "z"}}}});
+  CHECK(got["model"] == json({{"path", "cast/lamp.gltf"}, {"scale", 0.01}, {"up", "z"}}));
+
+  // {scale, up} alone places the model it has; the file stays.
+  got = s.call("character.update", {{"character", "Lamp"}, {"model", {{"scale", 0.5}}}});
+  CHECK(got["model"] == json({{"path", "cast/lamp.gltf"}, {"scale", 0.5}, {"up", "z"}}));
+
+  // Refused: not glTF, glTF 1, a .gltf that reads files beside it, a file that is not there, a scale or up that is not one.
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", s.file("ren.png")}}).rule == "G_CAST");
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", s.file("v1.glb")}}).rule == "G_CAST");
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", s.file("old.gltf")}}).rule == "G_CAST");
+  const atm::Error loose = s.fails("character.update", {{"character", "Mio"}, {"model", s.file("loose.gltf")}});
+  CHECK(loose.rule == "G_CAST");
+  CHECK(loose.message.find("loose.bin") != std::string::npos);
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", s.file("nothing.glb")}}).rule == "G_CAST");
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", {{"path", s.file("mio.glb")}, {"scale", 0}}}}).rule == "E_PARAM");
+  CHECK(s.fails("character.update", {{"character", "Mio"}, {"model", {{"up", "x"}}}}).rule == "E_PARAM");
+  CHECK(s.call("character.get", {{"character", "Mio"}})["model"]["path"] == "cast/mio.glb"); // nothing refused changed it
+
+  // null takes it away; Undo brings it back.
+  CHECK(s.call("character.update", {{"character", "Mio"}, {"model", nullptr}})["model"].is_null());
+  ok(*s.engine, "project.undo", {{"project", s.project}});
+  CHECK(s.call("character.get", {{"character", "Mio"}})["model"]["path"] == "cast/mio.glb");
+
+  // Written wrongly by hand: refused when the project is edited.
+  const std::string mio = s.call("character.get", {{"character", "Mio"}})["id"];
+  const auto bad = [&](json value) {
+    return err(*s.engine, "project.patch",
+               {{"project", s.project}, {"patch", {{"ops", json::array({{{"op", "replace"}, {"path", mio + "/model"}, {"value", std::move(value)}}})}}}})
+        .rule;
+  };
+  CHECK(bad({{"scale", 1}}) == "G_CAST");
+  CHECK(bad({{"path", "cast/mio.glb"}, {"scale", -1}}) == "G_CAST");
+  CHECK(bad({{"path", "cast/mio.glb"}, {"up", "x"}}) == "G_CAST");
+}
+
 TEST_CASE("cast: a shot that uses characters gets their pictures and one voice, and is made again when one of them changes", "[cast][gen]") {
   Stage s;
   s.call("character.create", {{"name", "Mio"}, {"description", "a young woman with a silver bob"},

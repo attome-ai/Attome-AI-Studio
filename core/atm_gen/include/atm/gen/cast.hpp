@@ -9,7 +9,10 @@
 //                      "personality"?: how it speaks and behaves (for whoever writes its lines; not for the picture),
 //                      "references"?: [{"path": "<picture file>", "label"?: "face"}, …]: pictures the model must reproduce,
 //                      "voice"?: {"path": "<sound file>"}: a sample whose timbre the speaker takes,
-//                      "attributes"?: {"<name>": text, number or yes/no, …}: anything else worth keeping ("alive": false)}}
+//                      "attributes"?: {"<name>": text, number or yes/no, …}: anything else worth keeping ("alive": false),
+//                      "model"?: {"path": "<.glb or .gltf file>", "scale"?: number above 0 (1), "up"?: "y" | "z" ("y")}: its 3D
+//                                model, for the World viewport and the guides a shot is drawn from; scale makes one model unit a metre,
+//                                up says which axis of the file points up (glTF is y-up; some tools write z-up)}}
 //   A path is absolute, or relative to the project's folder (the files the engine keeps are in its "cast" folder).
 //
 // A Character node (attome.character) is the Input node that reads one entry:
@@ -40,6 +43,8 @@ std::string cast_id(const json &cast, std::string_view id_or_name);
 std::vector<std::string> cast_references(const json &entry);
 // Its voice sample; empty when it has none.
 std::string cast_voice(const json &entry);
+// Its 3D model file; empty when it has none.
+std::string cast_model(const json &entry);
 // Its attributes as one text, in the order of their names: "age: 34, alive: no". Empty when it has none.
 std::string cast_attributes_text(const json &entry);
 
@@ -53,7 +58,8 @@ json cast_port_value(const json &entry, std::string_view port, std::string_view 
 bool cast_text(const json &cast, std::string_view token, std::string &out);
 
 // Rule G_CAST for each entry that is not written as above: no name, an unknown kind, a reference without a path,
-// an attribute that is a list or an object, two entries with one name.
+// an attribute that is a list or an object, two entries with one name, a model without a path or with a scale or up
+// that is not as above.
 void check_cast(const json &cast, std::vector<Problem> &out);
 
 // Makes a workflow use an entry: adds a Character node for it and links its pictures to the "references" of the generate
