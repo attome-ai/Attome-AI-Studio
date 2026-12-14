@@ -76,7 +76,7 @@ struct SceneView::Model {
   std::string error;
   atm::gpu::MeshData mesh; // kept until it is on the GPU
   std::array<Vec3, 2> box{};
-  std::array<float, 4> colour{};
+  std::vector<atm::gpu::ModelPart> parts; // colours as the picture shows them
 };
 
 struct SceneView::Placed {
@@ -91,7 +91,7 @@ struct SceneView::Placed {
   bool up_z = false;
   float scale = 1.0f;
   bool pickable = true;
-  std::array<float, 4> colour{};
+  std::vector<atm::gpu::ModelPart> parts;
 
   // Where it stands, turned and sized: the handle's matrix.
   static Mat4 frame_of(Vec3 at, float turn, float s) { return atm::gpu::translation(at) * atm::gpu::rotation_y(turn) * atm::gpu::scaling({s, s, s}); }
@@ -143,7 +143,9 @@ void SceneView::ensure_models() {
       slot->error = loaded.error().message;
     } else {
       slot->box = atm::gpu::bounds(loaded->mesh);
-      slot->colour = {to_display(loaded->color[0]), to_display(loaded->color[1]), to_display(loaded->color[2]), 1.0f};
+      slot->parts = loaded->parts;
+      for (atm::gpu::ModelPart &part : slot->parts)
+        part.color = {to_display(part.color[0]), to_display(part.color[1]), to_display(part.color[2]), 1.0f};
       slot->mesh = std::move(loaded->mesh);
     }
     layout_dirty_ = true;
@@ -188,7 +190,7 @@ void SceneView::layout() {
     p.up_z = item.up_z;
     p.base = {(p.box[0].x + p.box[1].x) * 0.5f, p.box[0].y, (p.box[0].z + p.box[1].z) * 0.5f};
     p.scale = item.scale;
-    p.colour = m.colour;
+    p.parts = m.parts;
     p.pickable = item.pickable;
     if (item.placed) {
       p.anchor = {item.position[0], item.position[1], item.position[2]};
@@ -447,11 +449,15 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
       d.mesh = p.key;
       d.model = p.model(anchor_of(p), turn_of(p), scale_of(p));
       d.id = p.pickable ? uint32_t(i + 1) : 0u; // the set is picked as the ground
-      d.color = p.colour;
-      if (sel == &p)
-        for (int c = 0; c < 3; ++c)
-          d.color[size_t(c)] = d.color[size_t(c)] * 0.65f + kAccent[size_t(c)] * 0.35f;
-      items.push_back(d);
+      for (const atm::gpu::ModelPart &part : p.parts) {
+        d.first = part.first;
+        d.count = part.count;
+        d.color = part.color;
+        if (sel == &p)
+          for (int c = 0; c < 3; ++c)
+            d.color[size_t(c)] = d.color[size_t(c)] * 0.65f + kAccent[size_t(c)] * 0.35f;
+        items.push_back(d);
+      }
     }
     for (size_t j = 0; j < cameras_.size() && j < 200; ++j) {
       const CameraMark &c = cameras_[j];

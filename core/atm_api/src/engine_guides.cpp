@@ -191,7 +191,9 @@ Result<json> Engine::Impl::shot_render(const json &params) {
       gm.key = (std::hash<std::string>{}(it.path) | 0x100u);
       gm.written = written;
       gm.bounds = gpu::bounds(loaded->mesh);
-      gm.colour = {to_display(loaded->color[0]), to_display(loaded->color[1]), to_display(loaded->color[2]), 1.0f};
+      gm.parts = loaded->parts;
+      for (gpu::ModelPart &part : gm.parts)
+        part.color = {to_display(part.color[0]), to_display(part.color[1]), to_display(part.color[2]), 1.0f};
       ATM_CHECK(raster->set_mesh(gm.key, loaded->mesh));
     }
     gpu::DrawItem d;
@@ -205,9 +207,13 @@ Result<json> Engine::Impl::shot_render(const json &params) {
       it.top = std::max(it.top, corner.y);
       it.bottom = std::min(it.bottom, corner.y);
     }
-    d.color = gm.colour;
     d.id = uint32_t(drawn.size() + 1);
-    draw.push_back(d);
+    for (const gpu::ModelPart &part : gm.parts) { // each part in its own colour, all with the placement's ID
+      d.first = part.first;
+      d.count = part.count;
+      d.color = part.color;
+      draw.push_back(d);
+    }
     drawn.push_back(&it);
   }
 

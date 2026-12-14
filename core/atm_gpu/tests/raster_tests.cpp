@@ -106,11 +106,12 @@ void write_glb(const std::filesystem::path &path, std::string json, std::vector<
 
 } // namespace
 
-TEST_CASE("raster: a glTF file is read as one mesh, with its nodes' moves and sizes, its colour and its bounds", "[raster][gltf]") {
+TEST_CASE("raster: a glTF file is read as one mesh, with its nodes' moves and sizes, a colour per part and its bounds", "[raster][gltf]") {
   const auto dir = std::filesystem::temp_directory_path() / "attome-raster-gltf";
   std::filesystem::create_directories(dir);
   // One unit square (4 corners) used twice: as a list of 2 triangles under a node moved up 2 m, and as a strip under a node
-  // made twice as big. Normals are given for the list only, so the whole is drawn flat.
+  // made twice as big; the list again (same colour, so one part with the first). Two materials: two parts. Normals are
+  // given for the list only, so the whole is drawn flat.
   const float square[12] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
   const float up[12] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
   const uint16_t list[6] = {0, 1, 2, 0, 2, 3};
@@ -120,11 +121,11 @@ TEST_CASE("raster: a glTF file is read as one mesh, with its nodes' moves and si
   std::memcpy(bin.data() + 48, up, sizeof up);
   std::memcpy(bin.data() + 96, list, sizeof list);
   std::memcpy(bin.data() + 108, strip, sizeof strip);
-  const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
-    "nodes":[{"mesh":0,"translation":[0,2,0]},{"mesh":1,"scale":[2,2,2]}],
-    "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.4,0.6,1]}}],
+  const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,2,1]}],
+    "nodes":[{"mesh":0,"translation":[0,2,0]},{"mesh":1,"scale":[2,2,2]},{"mesh":0}],
+    "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.4,0.6,1]}},{"pbrMetallicRoughness":{"baseColorFactor":[0.9,0.1,0.1,1]}}],
     "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]},
-              {"primitives":[{"attributes":{"POSITION":0},"indices":3,"mode":5}]}],
+              {"primitives":[{"attributes":{"POSITION":0},"indices":3,"mode":5,"material":1}]}],
     "buffers":[{"byteLength":116}],
     "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":48},
                    {"buffer":0,"byteOffset":96,"byteLength":12},{"buffer":0,"byteOffset":108,"byteLength":8}],
@@ -136,10 +137,17 @@ TEST_CASE("raster: a glTF file is read as one mesh, with its nodes' moves and si
   write_glb(glb, json, bin);
   auto model = load_gltf(glb.string());
   REQUIRE(model);
-  CHECK(model->triangles == 4);
-  CHECK(model->mesh.indices.size() == 12);
+  CHECK(model->triangles == 6);
+  CHECK(model->mesh.indices.size() == 18);
   CHECK(model->mesh.normals.empty()); // the strip has none
   CHECK(model->color[1] == Catch::Approx(0.4f));
+  REQUIRE(model->parts.size() == 2);
+  CHECK(model->parts[0].first == 0);
+  CHECK(model->parts[0].count == 12); // both lists, one after the other
+  CHECK(model->parts[0].color[2] == Catch::Approx(0.6f));
+  CHECK(model->parts[1].first == 12);
+  CHECK(model->parts[1].count == 6);
+  CHECK(model->parts[1].color[0] == Catch::Approx(0.9f));
   const auto box = bounds(model->mesh);
   CHECK(box[0].y == Catch::Approx(0.0f));
   CHECK(box[1].y == Catch::Approx(3.0f)); // the moved square's top
@@ -209,6 +217,18 @@ TEST_CASE("raster: a box drawn on the GPU lands where the camera sees it, with i
   REQUIRE(raster->render(camera(320, 240), {behind, box}, out));
   CHECK(out.ids[at(160, 140)] == 7);
   CHECK(extent(out, 8)[2] > extent(out, 7)[2]);
+
+  // Some corners only (a part of a model): the box's front face, its fifth of six (corners 24 to 29).
+  DrawItem front = box;
+  front.id = 12;
+  front.first = 24;
+  front.count = 6;
+  REQUIRE(raster->render(camera(320, 240), {front}, out));
+  CHECK(out.ids[at(160, front_y)] == 12);
+  CHECK(out.ids[at(160, top_y)] == 0); // the top is not drawn
+  front.first = 1000; // past the end: nothing
+  REQUIRE(raster->render(camera(320, 240), {front}, out));
+  CHECK(extent(out, 12)[2] < 0);
 
   // Another size, a mesh without normals (made flat), and one forgotten (skipped).
   MeshData tri;

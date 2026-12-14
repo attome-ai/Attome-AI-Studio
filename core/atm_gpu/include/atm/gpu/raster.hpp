@@ -69,19 +69,27 @@ void shot_camera(Vec3 position, Vec3 target, float fov_y, float aspect, Mat4 &vi
 
 // A glTF 2.0 file (.glb, or .gltf with its buffers inside as data: URIs or beside it) as one mesh: every triangle of the
 // default scene with its nodes' transforms applied, in the file's units and axes (glTF: metres, y up). Textures, skins
-// and animation are not read; `color` is the first material's base colour (linear), a light grey when there is none.
+// and animation are not read. Each part is a run of the mesh's corners with one material's base colour (linear; a light
+// grey where there is none); neighbouring parts of the same colour are one. `color` is the first part's.
 // Normals are the file's, or none (drawn flat) when any part lacks them.
+struct ModelPart {
+  uint32_t first = 0, count = 0; // corners (indices, three to a triangle), as DrawItem takes them
+  std::array<float, 4> color{0.8f, 0.8f, 0.8f, 1.0f};
+};
 struct ModelData {
   MeshData mesh;
   std::array<float, 4> color{0.8f, 0.8f, 0.8f, 1.0f};
+  std::vector<ModelPart> parts;
   size_t triangles = 0;
 };
 Result<ModelData> load_gltf(const std::string &path);
 
 // One mesh in the scene: where it is (`model`), its colour (linear 0..1, alpha kept as given), and the ID its pixels get
-// (0 is the background). `lit`: shaded by one light from above and in front; else flat (lines always are).
+// (0 is the background). `lit`: shaded by one light from above and in front; else flat (lines always are). `first` and
+// `count` draw only those corners of the mesh (a part of a model: ModelPart); count 0 draws it all.
 struct DrawItem {
   uint64_t mesh = 0;
+  uint32_t first = 0, count = 0;
   Mat4 model;
   std::array<float, 4> color{0.8f, 0.8f, 0.8f, 1.0f};
   uint32_t id = 0;

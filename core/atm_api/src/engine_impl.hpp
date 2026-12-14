@@ -520,7 +520,7 @@ struct Engine::Impl {
     fs::file_time_type written;
     uint64_t key = 0;
     std::array<gpu::Vec3, 2> bounds;
-    std::array<float, 4> colour{};
+    std::vector<gpu::ModelPart> parts; // colours as the picture shows them
   };
   std::mutex raster_mutex;
   std::unique_ptr<gpu::Raster> raster;

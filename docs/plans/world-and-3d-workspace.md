@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words.
 
 ## The idea
 
@@ -366,8 +366,56 @@ Risks and options for later:
   is the next thing to try. It is a download: list the files and sizes and ask first.
 - A camera path (a move during the shot) needs a guide video, which these video models do not take; later.
 
+## Step 5: stand-ins that look like the cast (design 2026-12-14, approved)
+
+Why: in 4b-4d a red box stood for a person. Image to image keeps what the guide shows, so it kept the place and the
+facing the words gave, but nothing more: a box has no front, no head, no pose, no hair or skin colours. The video then
+keeps whatever the first frame invented (4d: a hand to the forehead nobody asked for). A stand-in shaped and coloured
+like the person should carry the pose, the facing and the main colours into the first frame by the picture itself.
+
+Found reading the code: the glTF reader takes the first material's base colour for the whole model (2c), so a model
+draws in one colour. No image-to-3D model is installed (TRELLIS / Hunyuan3D would be downloads: not in this step).
+Blender 5.2 is installed but not needed: the engine can write the stand-in itself.
+
+- 5a. Colours per part. gltf.cpp gives each primitive its own material's base colour; Raster draws it. Test: a .glb
+  with two coloured primitives draws both colours. (Small; needed by everything below and by any real model.)
+- 5b. The lab, before the stand-in is built into the engine: a Python script writes a mannequin .glb (head with a face
+  plate and nose so it has a front, hair as a cap or to the shoulders, neck, torso, arms, legs, feet; skin, hair, top,
+  bottom and shoe colours) in three poses (standing, sitting on a box, one hand raised). In the 4d project Mara's box
+  is swapped for it; shot.frame on both shots, two seeds, against the box frames of 4d. Judged: does she face the
+  way the 3D says without the words saying it, do her coat and hair colours carry, does the pose carry (sitting,
+  the raised hand), does the post stay where it is. FILM_LAB experiment 58. Go / no-go for 5c.
+- 5c. The stand-in in the engine (if 5b says go). gen::stand_in(spec, pose) writes the .glb (cached by spec and pose
+  under .attome/stand_ins). A cast entry without a model gets `stand_in: {height_m, build, hair, colours: {skin,
+  hair, top, bottom, shoes}}` (character.create / update; defaults from the kind: a person 1.7 m). A placement gets
+  `pose`: standing (default), walking, sitting, arms crossed, hand raised, hand to the face, looking down; the 3D is
+  the pose, and the framing words name it ("sitting"). A real model, when given, wins over the stand-in.
+- 5d. Editor: the cast entry's Properties get a Stand-in section (height, build, hair, five colour swatches); the
+  World placement form a Pose list; the viewport and the Shot views draw the stand-in.
+- 5e. Tests: [raster][gltf] per-part colours; [world] stand_in and pose in the project and in shot.render (the
+  mask and box of a sitting person are lower); ux_world.ps1 sets a colour and a pose; then the 4d proof run again
+  with stand-ins (experiment 59) to see what changed against the boxes.
+- 5a as built (2026-12-14). `load_gltf` gives `parts`: runs of the mesh's corners, each with its material's base colour
+  (neighbouring primitives of one colour are one part); `color` stays, the first part's. `DrawItem` gains `first` and
+  `count` (corners; 0 = all), drawn with vkCmdDrawIndexed / vkCmdDraw from there, so a model is one mesh on the GPU and
+  one draw per part, all with the placement's ID (the masks are unchanged). shot.render and the viewport draw each
+  part in its colour; the selection tint goes on every part. Tests: [raster][gltf] (two materials, three primitives:
+  two parts, the right ranges and colours) and [gpu][raster] (the box's front face alone; a range past the end draws
+  nothing). Full suite passes; ux_world PASS, its captures looked at.
+- 5b as run (2026-12-14, FILM_LAB experiment 58, `attome-bench/results/lab-5b-stand-ins`). The figure (a Python
+  writer, about 30 ellipsoids, tubes and boxes in six colours) draws well in the guides. In the frames:
+  - the pose did not carry from the 3D alone (0 of 8 at Krea 0.65); named in the words it did (hand raised 2 of 2,
+    sitting 3 of 4). Strength 0.5 carries more of the figure but makes flat, painted pictures with props drawn twice.
+  - the figure did fix the size and the look of the close shot: the box became a slab filling the frame (2 of 2), the
+    figure gave the right height and a photographic frame (6 of 6).
+  - facing and colours: the same as with the box (the words carry them).
+  Decision: go for 5c as designed, and the framing words must name the pose (it is the words that make it; the
+  figure keeps the size, the place and the props' places true). Strength stays 0.65.
+- Not in this step: colours read from the portrait by themselves (could come later from a vision model), hands and
+  fingers, a camera move during the shot, image-to-3D models.
+
 ## Later
-- Step 5: an Agent panel docked in every workspace, using the same Tools.
+- Step 6: an Agent panel docked in every workspace, using the same Tools.
 
 ## Next session
 

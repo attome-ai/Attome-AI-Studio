@@ -100,7 +100,7 @@ Result<ModelData> load_gltf(const std::string &path) {
   }
 
   ModelData out;
-  bool color_set = false, all_normals = true;
+  bool all_normals = true;
   std::vector<float> normals;
   const std::function<void(const cgltf_node *)> visit = [&](const cgltf_node *node) {
     if (node->mesh) {
@@ -133,11 +133,16 @@ Result<ModelData> load_gltf(const std::string &path) {
         }
         if (nv.empty())
           all_normals = false;
-        if (!color_set && p.material && p.material->has_pbr_metallic_roughness) {
+        std::array<float, 4> color{0.8f, 0.8f, 0.8f, 1.0f};
+        if (p.material && p.material->has_pbr_metallic_roughness) {
           const cgltf_float *c = p.material->pbr_metallic_roughness.base_color_factor;
-          out.color = {c[0], c[1], c[2], c[3]};
-          color_set = true;
+          color = {c[0], c[1], c[2], c[3]};
         }
+        const uint32_t first = uint32_t(out.mesh.indices.size());
+        if (!out.parts.empty() && out.parts.back().color == color && out.parts.back().first + out.parts.back().count == first)
+          out.parts.back().count += uint32_t(idx.size());
+        else
+          out.parts.push_back({first, uint32_t(idx.size()), color});
         const uint32_t base = uint32_t(out.mesh.positions.size() / 3);
         for (size_t v = 0; v < pos->count; ++v) {
           const Vec3 w = transform_point(m, {pv[v * 3], pv[v * 3 + 1], pv[v * 3 + 2]});
@@ -176,6 +181,7 @@ Result<ModelData> load_gltf(const std::string &path) {
     return fail(ErrorCode::InvalidArgument, "G_MODEL", "The 3D model " + path + " has no triangles to show.");
   if (all_normals)
     out.mesh.normals = std::move(normals);
+  out.color = out.parts.front().color;
   return out;
 }
 

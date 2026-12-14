@@ -4,6 +4,7 @@
 // they are copied into. A render is recorded, sent, waited for and read back in one call.
 #include "atm/gpu/raster.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -455,11 +456,16 @@ Result<void> Raster::render(const RasterView &view, const std::vector<DrawItem> 
     const VkBuffer buffers[2] = {mesh.positions.buffer, mesh.normals.buffer};
     const VkDeviceSize offsets[2] = {0, 0};
     vkCmdBindVertexBuffers(m.cmd, 0, 2, buffers, offsets);
+    // A part: corners first..first+count. A mesh drawn flat was split per triangle in order, so its corners are its vertices.
+    const uint32_t first = std::min(item.first, mesh.count);
+    const uint32_t count = item.count == 0 ? mesh.count - first : std::min(item.count, mesh.count - first);
+    if (count == 0)
+      continue;
     if (mesh.indexed) {
       vkCmdBindIndexBuffer(m.cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      vkCmdDrawIndexed(m.cmd, mesh.count, 1, 0, 0, 0);
+      vkCmdDrawIndexed(m.cmd, count, 1, first, 0, 0);
     } else {
-      vkCmdDraw(m.cmd, mesh.count, 1, 0, 0);
+      vkCmdDraw(m.cmd, count, 1, first, 0);
     }
   }
   vkCmdEndRendering(m.cmd);
