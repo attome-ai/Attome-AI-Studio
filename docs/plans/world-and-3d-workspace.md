@@ -1,0 +1,72 @@
+# Plan: World workspace, cast 3D models and a 3D viewport
+
+Status: planned, nothing built yet. Written 2026-12-14. Continue from "Next session" at the bottom.
+
+## The idea
+
+Video models are good shot by shot but weak at consistency: the same character, the same set, props that stay put,
+a camera that does what was meant, continuity across cuts. A prompt has no memory of the world; a 3D scene does.
+
+**3D is the source of truth, AI is the renderer.** The project keeps a world (cast, sets, props, with stable IDs) and
+shots that place them (blocking, camera). The engine renders guides from that (depth, outlines, pose, reference renders,
+camera path) and the video model renders over them. A better model later is a new renderer over the same world.
+
+Not a goal: building a Blender. No modeling or sculpting, no realistic lighting. The viewport is for layout; heavy 3D
+work goes to the headless Blender the engine already runs (skill `blender`). Assets increasingly come from
+image-to-3D models.
+
+## What exists (read before starting)
+
+- Editor: `app/editor`, Dear ImGui (docking) + SDL3, drawn with **SDL_Renderer** (not Vulkan).
+- `App::mode_` in `app/editor/app_shell.cpp`: 0 = video editor, 1 = Workflows node editor (full window). The seed of
+  workspaces. `build_layout()` in the same file makes the default dock layout (Media / Monitor / Inspector / Timeline).
+- Left rail tabs (`app_shell.cpp` ~line 595): Media, Text, Effects, Generate, Library, Cast, Niches, Models.
+- Cast: `core/atm_gen/include/atm/gen/cast.hpp` (project `"cast"` map: character | location | prop, description,
+  references, voice, attributes). UI in `app/editor/app_cast.cpp` (`draw_cast_panel`, `draw_cast_inspector`).
+  Every change goes through daemon Tools `character.list/get/create/update/delete/use/unuse`
+  (`core/atm_api/src/engine_tools.cpp` ~line 631; tests `core/atm_api/tests/cast_tests.cpp`).
+- `atm_gpu`: Vulkan **compute only** (effects, transitions, video decode). No graphics pipeline, no swapchain.
+- Dependencies must be permissive (ADR-025, see `vcpkg.json`).
+
+## Step 1: Workspaces and the Cast as an Outliner (UI only)
+
+1. Replace `mode_` with `enum class Workspace { World, Shot, Generate, Edit }` and a tab bar at the top. Each workspace
+   has its own dock layout (`build_layout_<ws>()`), kept by ImGui's .ini.
+2. Edit = today's layout, unchanged. Generate = today's Workflows mode.
+3. World (new): Outliner (cast as a tree: Characters / Places / Props, via `character.*`) on the left; asset view in
+   the centre (references large; becomes the 3D viewport in Step 2); Inspector on the right reusing
+   `draw_cast_inspector()`.
+4. One selection across panels: `selected_entity_` next to `selected_clip_`; selecting an entity highlights the clips
+   that use it.
+
+No engine or file-format change.
+
+## Step 2: 3D models on cast entries and a 3D viewport
+
+Engine:
+- Optional field on a cast entry: `"model": {"path": "cast/mio.glb", "scale": 1.0, "up": "y"}`. Extend `check_cast`;
+  `character.update` gains `model` / `remove_model`. Tests beside `cast_tests.cpp`.
+
+Viewport (`app/editor/viewport.cpp`, new):
+- glTF via **cgltf** (MIT, vcpkg). Gizmo via **ImGuizmo** (MIT, vcpkg).
+- Draw offscreen (colour + depth), copy into an SDL texture, show with `ImGui::Image`. CPU readback is fine at viewport
+  size and avoids changing the UI backend now.
+- Graphics pipeline: **add it to `atm_gpu`'s Vulkan context** (chosen over SDL3's GPU API), so the same code renders
+  depth / pose guide images headless for the daemon and agents. That is the point of the whole idea.
+- Orbit / pan / zoom, grid, click to select, move/rotate/scale gizmo, frame selected. Flat shading (base colour + one
+  light).
+
+## Later (plan after Step 2 works)
+
+- Step 3: scenes and shots as data: placements of cast entries in a set, a camera with lens and path per shot; a Shot
+  workspace (viewport blocking, camera view, shot list).
+- Step 4: guides into generation: render depth/outline/pose from a shot, feed the gen workflow, takes land on the
+  timeline. First proof: the same character in two shots from different angles.
+- Step 5: an Agent panel docked in every workspace, using the same Tools.
+
+## Next session
+
+1. Build first. On the first machine `setup.cmd -CheckOnly` reported missing: Ninja, uv, Vulkan SDK, vcpkg.
+   `setup.cmd` installs them with winget, clones vcpkg into `.deps` and builds (long the first time).
+   Then run `build/win-msvc-release/bin/attome-editor.exe` and the tests (`atm_tests.exe -r compact`).
+2. Start Step 1.
