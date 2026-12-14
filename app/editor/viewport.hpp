@@ -34,14 +34,29 @@ struct SceneItem {
 
 enum class Handle { Move, Turn, Scale };
 
+// A shot's camera, drawn as a wire frustum (in the shape of the frame it sees) that can be picked and moved or turned.
+struct CameraMark {
+  std::string id; // the shot
+  float position[3] = {0.0f, 1.6f, 6.0f}, target[3] = {0.0f, 1.2f, 0.0f};
+  float fov_y = 0.6f, aspect = 16.0f / 9.0f;
+};
+
+// Where the viewport's own camera is: it orbits `target` at `distance`, turned by `yaw` and raised by `pitch` (radians);
+// fov_y is its vertical field of view.
+struct Orbit {
+  float target[3] = {0.0f, 0.8f, 0.0f};
+  float yaw = 0.5f, pitch = 0.3f, distance = 6.0f, fov_y = 0.8f;
+};
+
 struct SceneEvents {
   bool clicked = false; // a click (not a drag) on the picture: `picked` is the item under it, empty for the ground
   std::string picked;
   std::string scaled;     // the item whose scale handle was let go of, with
   float new_scale = 1.0f; // its new scale
-  std::string moved;      // the item moved or turned with the handle and let go of, with
+  std::string moved;      // the item (or camera) moved or turned with the handle and let go of, with
   float new_position[3] = {0.0f, 0.0f, 0.0f};
-  float new_turn = 0.0f;  // where it is now
+  float new_turn = 0.0f;  // where it is now; for a camera, the way it looks, in degrees around up (0: along +z)
+  bool view_changed = false; // the viewport's own camera was turned, moved or zoomed this frame (by the mouse or a key)
 };
 
 class SceneView {
@@ -68,6 +83,15 @@ public:
   Handle handle() const { return handle_mode_; }
   void set_handle(Handle h) { handle_mode_ = h; }
   bool movable() const { return movable_; }
+  // The shots' cameras to draw (none in a camera view: it looks through one).
+  void set_cameras(std::vector<CameraMark> cameras);
+  // The viewport's own camera, to keep one per workspace and to look through a shot's camera.
+  Orbit orbit() const;
+  void set_orbit(const Orbit &o);
+  // Puts the viewport's camera at `position`, looking at `target`, with this vertical field of view.
+  void look_from(const float position[3], const float target[3], float fov_y);
+  // Where the viewport's camera is and what it looks at.
+  void eye(float position[3], float target[3]) const;
   // The point on the ground (y 0) under a point of the screen, from the last picture drawn; false when the ray misses it.
   bool ground_at(ImVec2 screen, float out[3]) const;
 
@@ -103,11 +127,13 @@ private:
   std::map<std::string, std::string> problems_;
   std::vector<Placed> placed_;
   bool layout_dirty_ = true, framed_ = false, stage_ = false;
+  float aspect_hint_ = 1.6f; // the picture's width over its height, last drawn
   int version_ = 0; // counts layouts, so the picture is drawn again after one
 
   // The camera: it orbits `target` at `distance`, turned by `yaw` and raised by `pitch` (radians).
   float target_[3] = {0.0f, 0.8f, 0.0f};
-  float yaw_ = 0.5f, pitch_ = 0.3f, distance_ = 6.0f;
+  float yaw_ = 0.5f, pitch_ = 0.3f, distance_ = 6.0f, fov_ = 0.8f;
+  std::vector<CameraMark> cameras_;
 
   // The picture: redrawn only when something it shows changed.
   SDL_Texture *texture_ = nullptr;

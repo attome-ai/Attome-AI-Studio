@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built 2026-12-14; 3c (the Shot workspace) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 (guides into generation) is next.
 
 ## The idea
 
@@ -166,6 +166,30 @@ camera per shot for now; a camera path comes later.
   the ground, turned.
 - Not yet: the set has no handle (it stands at the origin); placements of an entry without a model are listed but not
   drawn; picking through the set selects nothing.
+
+### Step 3c: as built
+
+- The Shot tab is built (`app/editor/app_shot.cpp`), with its own dock layout (Shots | Camera | Shot). The open scene is
+  shared with World: selecting a shot opens its scene there too.
+- Shots panel: each scene in order with its shots (name and lens); + beside a scene adds "Shot N" (the default camera);
+  right-click or Delete (with the panel focused) takes a shot out. With no scenes it says to make one in World.
+- Camera view: the scene through the shot's camera, in the Sequence's frame shape with dark bars round it; the lens is a
+  full-frame focal length across the frame's width (vertical field of view 2 atan(18 / (lens x aspect)), the frame's aspect
+  from the Sequence's canvas). Dragging circles the camera round what it looks at, right-drag moves it, the wheel brings it
+  nearer; the camera is saved (shot.update) once the mouse has rested 0.35 s, so a drag is one edit. Clicks select the cast,
+  which the handle then moves, turns or scales as in World.
+- Free view: its own orbit camera (the World viewport and both Shot views each keep theirs in the one SceneView); every
+  shot of the scene is drawn as a wire frustum 0.8 m deep in the frame's shape with an up mark, the selected one orange.
+  A camera is picked by clicking its frustum; its handle has Move (the target moves with it) and Turn (around up, the
+  pitch and distance kept). "Camera from view" puts the shot's camera where the free view looks from. Home frames the
+  scene and the cameras.
+- Shot panel: name, lens (drag, or 18 / 24 / 35 / 50 / 85 / 135), camera position and target in metres, Camera from the
+  free view, the frame size, Delete the shot; a selected placement's form above it.
+- ux_shot.ps1: two shots of one scene seen through their cameras, a lens button, a camera-view drag saved, the free view's
+  frustums and camera handle, Camera from view, + / Delete / Ctrl+Z, and World opening the same scene; then checks the
+  lens and both cameras in the project.
+- Not yet: a camera path (moves during a shot); the camera view's drag circles the target (no pan-and-tilt of the head
+  alone); placements can not differ per shot.
 
 ## Later (plan after Step 3 works)
 - Step 4: guides into generation: render depth/outline/pose from a shot, feed the gen workflow, takes land on the

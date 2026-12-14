@@ -19,15 +19,15 @@ using atm::gpu::Vec3;
 
 namespace {
 
-constexpr float kFov = 0.8f;           // vertical field of view, radians (about a 30 mm lens on full frame)
 constexpr float kGap = 0.4f;           // metres between the entries in the lineup
-constexpr uint64_t kGridMesh = 1, kBoxMesh = 2;
+constexpr uint64_t kGridMesh = 1, kBoxMesh = 2, kCameraMesh = 16; // 16 + n: the n-th camera's frustum (model keys are above 255)
 constexpr float kPi = 3.14159265f;
 
 // The ground and the picked-out colour, as the picture shows them (the targets hold display values, not linear light).
 constexpr std::array<float, 4> kClear{0.071f, 0.086f, 0.122f, 1.0f};
 constexpr std::array<float, 4> kGridColour{0.20f, 0.23f, 0.29f, 1.0f};
 constexpr std::array<float, 4> kAccent{1.0f, 0.478f, 0.239f, 1.0f};
+constexpr std::array<float, 4> kCameraColour{0.62f, 0.68f, 0.78f, 1.0f};
 
 // The same camera for ImGuizmo, which works in OpenGL's terms: clip y up, depth -1..1.
 Mat4 gl_perspective(float fov_y, float aspect, float n, float f) {
@@ -229,6 +229,12 @@ void SceneView::frame(const std::string &id) {
       hi = {std::max(hi.x, b[1].x), std::max(hi.y, b[1].y), std::max(hi.z, b[1].z)};
       any = true;
     }
+  if (id.empty()) // the cameras too, so the free view shows where each shot is seen from
+    for (const CameraMark &c : cameras_) {
+      lo = {std::min(lo.x, c.position[0]), std::min(lo.y, c.position[1]), std::min(lo.z, c.position[2])};
+      hi = {std::max(hi.x, c.position[0]), std::max(hi.y, c.position[1]), std::max(hi.z, c.position[2])};
+      any = true;
+    }
   if (!any)
     return;
   target_[0] = (lo.x + hi.x) * 0.5f;
@@ -236,8 +242,93 @@ void SceneView::frame(const std::string &id) {
   target_[2] = (lo.z + hi.z) * 0.5f;
   const float dx = hi.x - lo.x, dy = hi.y - lo.y, dz = hi.z - lo.z;
   const float radius = std::max(stage_ && id.empty() ? 2.5f : 0.05f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
-  distance_ = radius / std::sin(kFov * 0.5f) * 1.2f; // a little room round it
+  distance_ = radius / std::sin(std::min(fov_, fov_ * aspect_hint_) * 0.5f) * 1.2f; // a little room round it
 }
+
+void SceneView::set_cameras(std::vector<CameraMark> cameras) { cameras_ = std::move(cameras); }
+
+Orbit SceneView::orbit() const {
+  Orbit o;
+  for (int i = 0; i < 3; ++i)
+    o.target[i] = target_[i];
+  o.yaw = yaw_;
+  o.pitch = pitch_;
+  o.distance = distance_;
+  o.fov_y = fov_;
+  return o;
+}
+
+void SceneView::set_orbit(const Orbit &o) {
+  for (int i = 0; i < 3; ++i)
+    target_[i] = o.target[i];
+  yaw_ = o.yaw;
+  pitch_ = o.pitch;
+  distance_ = o.distance;
+  fov_ = o.fov_y;
+  framed_ = true;
+}
+
+void SceneView::look_from(const float position[3], const float target[3], float fov_y) {
+  const float ox = position[0] - target[0], oy = position[1] - target[1], oz = position[2] - target[2];
+  const float d = std::sqrt(ox * ox + oy * oy + oz * oz);
+  if (d < 1e-4f)
+    return;
+  for (int i = 0; i < 3; ++i)
+    target_[i] = target[i];
+  distance_ = d;
+  pitch_ = std::asin(std::clamp(oy / d, -1.0f, 1.0f));
+  yaw_ = std::atan2(ox, oz);
+  fov_ = fov_y;
+  framed_ = true;
+}
+
+void SceneView::eye(float position[3], float target[3]) const {
+  const float cp = std::cos(pitch_), sp = std::sin(pitch_);
+  position[0] = target_[0] + distance_ * cp * std::sin(yaw_);
+  position[1] = target_[1] + distance_ * sp;
+  position[2] = target_[2] + distance_ * cp * std::cos(yaw_);
+  for (int i = 0; i < 3; ++i)
+    target[i] = target_[i];
+}
+
+namespace {
+
+// A camera's way of looking: the angle around up (0 along +z), the angle above level, and how far its target is.
+struct Look {
+  float yaw = 0.0f, pitch = 0.0f, distance = 1.0f;
+};
+Look look_of(const CameraMark &c) {
+  const float fx = c.target[0] - c.position[0], fy = c.target[1] - c.position[1], fz = c.target[2] - c.position[2];
+  Look l;
+  l.distance = std::max(1e-4f, std::sqrt(fx * fx + fy * fy + fz * fz));
+  l.yaw = std::atan2(fx, fz);
+  l.pitch = std::asin(std::clamp(fy / l.distance, -1.0f, 1.0f));
+  return l;
+}
+Vec3 forward_of(float yaw, float pitch) { return {std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw)}; }
+
+// A wire frustum 0.8 m deep in the frame's shape, with a small triangle on its top edge (which way is up).
+atm::gpu::MeshData frustum_lines(Vec3 at, Vec3 f, float fov_y, float aspect) {
+  const Vec3 up{0.0f, 1.0f, 0.0f};
+  Vec3 r{f.y * up.z - f.z * up.y, f.z * up.x - f.x * up.z, f.x * up.y - f.y * up.x};
+  float rl = std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
+  if (rl < 1e-5f)
+    r = {1.0f, 0.0f, 0.0f}, rl = 1.0f;
+  r = {r.x / rl, r.y / rl, r.z / rl};
+  const Vec3 u{r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x};
+  const float depth = 0.8f, hh = depth * std::tan(fov_y * 0.5f), hw = hh * aspect;
+  const auto pt = [&](float a, float b, float c) { return Vec3{at.x + f.x * a + r.x * b + u.x * c, at.y + f.y * a + r.y * b + u.y * c, at.z + f.z * a + r.z * b + u.z * c}; };
+  const Vec3 pts[] = {at, pt(depth, -hw, -hh), pt(depth, hw, -hh), pt(depth, hw, hh), pt(depth, -hw, hh), pt(depth, -hw * 0.4f, hh * 1.1f), pt(depth, hw * 0.4f, hh * 1.1f),
+                      pt(depth, 0.0f, hh * 1.5f)};
+  atm::gpu::MeshData m;
+  m.lines = true;
+  for (const Vec3 &p : pts)
+    m.positions.insert(m.positions.end(), {p.x, p.y, p.z});
+  m.indices = {0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 2, 3, 3, 4, 4, 1, 5, 6, 6, 7, 7, 5};
+  return m;
+}
+
+} // namespace
 
 SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::string &selected, const std::function<void()> &overlay) {
   ATM_PROFILE_SCOPE("ui.viewport");
@@ -247,6 +338,7 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   size.x = std::max(size.x, 8.0f);
   size.y = std::max(size.y, 8.0f);
   ImDrawList *dl = ImGui::GetWindowDrawList();
+  aspect_hint_ = size.x / size.y;
 
   if (!tried_) {
     tried_ = true;
@@ -275,21 +367,39 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     distance_ = 9.0f;
     framed_ = true;
   }
-  if (!movable_)
+  const bool any_camera = std::any_of(cameras_.begin(), cameras_.end(), [&](const CameraMark &c) { return c.id == selected; });
+  if (!movable_ && !any_camera)
     handle_mode_ = Handle::Scale;
 
   const Placed *sel = nullptr;
   for (const Placed &p : placed_)
     if (p.id == selected && p.pickable)
       sel = &p;
-  if (!sel) {
+  const CameraMark *sel_cam = nullptr;
+  for (const CameraMark &c : cameras_)
+    if (c.id == selected)
+      sel_cam = &c;
+  if (sel_cam && handle_mode_ == Handle::Scale)
+    handle_mode_ = Handle::Move; // a camera has no size
+  if (!sel)
     scaling_.clear();
+  if (!sel && !sel_cam)
     moving_.clear();
-  }
   // Where an item is drawn: as saved, or as the handle holds it.
   const auto anchor_of = [&](const Placed &p) { return moving_ == p.id ? Vec3{live_position_[0], live_position_[1], live_position_[2]} : p.anchor; };
   const auto turn_of = [&](const Placed &p) { return moving_ == p.id ? live_turn_ * kPi / 180.0f : p.turn; };
   const auto scale_of = [&](const Placed &p) { return scaling_ == p.id ? live_scale_ : p.scale; };
+  // A camera as the handle holds it: moved, and turned around up with its pitch kept.
+  const auto camera_now = [&](const CameraMark &c, Vec3 &at, float &yaw, float &pitch) {
+    const Look l = look_of(c);
+    at = {c.position[0], c.position[1], c.position[2]};
+    yaw = l.yaw;
+    pitch = l.pitch;
+    if (moving_ == c.id) {
+      at = {live_position_[0], live_position_[1], live_position_[2]};
+      yaw = live_turn_ * kPi / 180.0f;
+    }
+  };
 
   // The camera.
   const float cp = std::cos(pitch_), sp = std::sin(pitch_);
@@ -298,17 +408,24 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   const Mat4 view = atm::gpu::look_at(eye, target);
   const float aspect = size.x / size.y;
   const float near_m = std::max(0.01f, distance_ * 0.01f), far_m = std::max(200.0f, distance_ * 20.0f);
-  const Mat4 projection = atm::gpu::perspective(kFov, aspect, near_m, far_m);
+  const Mat4 projection = atm::gpu::perspective(fov_, aspect, near_m, far_m);
   shown_at_ = p0;
   shown_size_ = size;
   inverse_view_projection_ = atm::gpu::inverse(projection * view).m;
 
   // The picture, in the window's pixels; drawn again only when what it shows has changed.
   const int w = std::max(1, int(size.x * io.DisplayFramebufferScale.x + 0.5f)), h = std::max(1, int(size.y * io.DisplayFramebufferScale.y + 0.5f));
-  char key[320];
-  std::snprintf(key, sizeof key, "%d %d %.5f %.5f %.5f %.5f %.5f %.5f %s %.5f %s %.5f %.5f %.5f %.4f %d", w, h, target_[0], target_[1], target_[2], yaw_,
-                pitch_, distance_, selected.c_str(), scaling_.empty() ? 0.0f : live_scale_, moving_.c_str(), live_position_[0], live_position_[1],
+  char head[320];
+  std::snprintf(head, sizeof head, "%d %d %.5f %.5f %.5f %.5f %.5f %.5f %.5f %s %.5f %s %.5f %.5f %.5f %.4f %d", w, h, target_[0], target_[1], target_[2], yaw_,
+                pitch_, distance_, fov_, selected.c_str(), scaling_.empty() ? 0.0f : live_scale_, moving_.c_str(), live_position_[0], live_position_[1],
                 live_position_[2], live_turn_, version_);
+  std::string key = head;
+  for (const CameraMark &c : cameras_) {
+    char one[200];
+    std::snprintf(one, sizeof one, "|%s %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", c.id.c_str(), c.position[0], c.position[1], c.position[2], c.target[0], c.target[1],
+                  c.target[2], c.fov_y, c.aspect);
+    key += one;
+  }
   if (drawn_key_ != key || !texture_) {
     ATM_PROFILE_SCOPE("ui.viewport.render");
     if (!raster_->has_mesh(kGridMesh))
@@ -330,6 +447,21 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
       if (sel == &p)
         for (int c = 0; c < 3; ++c)
           d.color[size_t(c)] = d.color[size_t(c)] * 0.65f + kAccent[size_t(c)] * 0.35f;
+      items.push_back(d);
+    }
+    for (size_t j = 0; j < cameras_.size() && j < 200; ++j) {
+      const CameraMark &c = cameras_[j];
+      Vec3 at;
+      float yaw = 0.0f, pitch = 0.0f;
+      camera_now(c, at, yaw, pitch);
+      const uint64_t mesh = kCameraMesh + j;
+      if (!raster_->set_mesh(mesh, frustum_lines(at, forward_of(yaw, pitch), c.fov_y, c.aspect)))
+        continue;
+      atm::gpu::DrawItem d;
+      d.mesh = mesh;
+      d.lit = false;
+      d.id = uint32_t(placed_.size() + 1 + j);
+      d.color = sel_cam == &c ? kAccent : kCameraColour;
       items.push_back(d);
     }
     if (sel) {
@@ -369,17 +501,27 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   if (texture_)
     dl->AddImage(ImTextureID(reinterpret_cast<intptr_t>(texture_)), p0, ImVec2(p0.x + size.x, p0.y + size.y));
 
-  // The handle on the selected item, at its feet (before the button below, which would otherwise take the click). Move works
-  // along the ground's axes, Turn around up; Ctrl snaps them to 10 cm and 15 degrees.
+  // The handle on the selected item or camera, at its feet (before the button below, which would otherwise take the click).
+  // Move works along the ground's axes, Turn around up; Ctrl snaps them to 10 cm and 15 degrees.
   ImGuizmo::BeginFrame();
   ImGuizmo::AllowAxisFlip(false); // the arrows point along +x, +y and +z, as the numbers in Properties count
   ImGuizmo::SetDrawlist(dl);
   ImGuizmo::SetOrthographic(false);
   ImGuizmo::SetRect(p0.x, p0.y, size.x, size.y);
   has_handle_ = false;
-  if (sel) {
-    const Vec3 at_now = anchor_of(*sel);
-    const float turn_now = turn_of(*sel), s = scale_of(*sel);
+  if (sel || sel_cam) {
+    Vec3 at_now;
+    float turn_now = 0.0f, s = 1.0f, cam_pitch = 0.0f;
+    std::string id;
+    if (sel) {
+      at_now = anchor_of(*sel);
+      turn_now = turn_of(*sel);
+      s = scale_of(*sel);
+      id = sel->id;
+    } else {
+      camera_now(*sel_cam, at_now, turn_now, cam_pitch);
+      id = sel_cam->id;
+    }
     const Vec3 at = atm::gpu::transform_point(projection * view, at_now);
     if (at.z > 0.0f && at.z < 1.0f) {
       const auto to_screen = [&](Vec3 ndc) { return ImVec2(p0.x + (ndc.x + 1.0f) * 0.5f * size.x, p0.y + (ndc.y + 1.0f) * 0.5f * size.y); };
@@ -399,14 +541,14 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
       handle_arrow_ = to_screen(atm::gpu::transform_point(projection * view, {at_now.x + factor * along, at_now.y, at_now.z}));
     }
     Mat4 handle = Placed::frame_of(at_now, turn_now, s);
-    const Mat4 gl_projection = gl_perspective(kFov, aspect, near_m, far_m);
+    const Mat4 gl_projection = gl_perspective(fov_, aspect, near_m, far_m);
     const ImGuizmo::OPERATION op = handle_mode_ == Handle::Move ? ImGuizmo::TRANSLATE : handle_mode_ == Handle::Turn ? ImGuizmo::ROTATE_Y : ImGuizmo::SCALE;
     const float move_snap[3] = {0.1f, 0.1f, 0.1f}, turn_snap[3] = {15.0f, 15.0f, 15.0f};
     const float *snap = !io.KeyCtrl ? nullptr : handle_mode_ == Handle::Move ? move_snap : handle_mode_ == Handle::Turn ? turn_snap : nullptr;
     ImGuizmo::Manipulate(view.m.data(), gl_projection.m.data(), op, handle_mode_ == Handle::Scale ? ImGuizmo::LOCAL : ImGuizmo::WORLD, handle.m.data(),
                          nullptr, snap);
     if (ImGuizmo::IsUsing()) {
-      if (handle_mode_ == Handle::Scale) {
+      if (handle_mode_ == Handle::Scale && sel) {
         // The axis moved most sets the size: the model keeps its proportions.
         float best = s, change = 0.0f;
         for (int axis = 0; axis < 3; ++axis) {
@@ -416,16 +558,16 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
             best = len;
           }
         }
-        scaling_ = sel->id;
+        scaling_ = id;
         live_scale_ = std::clamp(best, 0.001f, 1000.0f);
-      } else {
-        if (moving_ != sel->id) {
-          live_position_[0] = sel->anchor.x;
-          live_position_[1] = sel->anchor.y;
-          live_position_[2] = sel->anchor.z;
-          live_turn_ = sel->turn * 180.0f / kPi;
+      } else if (handle_mode_ != Handle::Scale) {
+        if (moving_ != id) {
+          live_position_[0] = at_now.x;
+          live_position_[1] = at_now.y;
+          live_position_[2] = at_now.z;
+          live_turn_ = turn_now * 180.0f / kPi;
         }
-        moving_ = sel->id;
+        moving_ = id;
         if (handle_mode_ == Handle::Move) {
           for (int i = 0; i < 3; ++i)
             live_position_[i] = handle.at(i, 3);
@@ -436,20 +578,30 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
           live_turn_ = degrees;
         }
       }
-    } else if (scaling_ == sel->id) {
+    } else if (scaling_ == id) {
       events.scaled = scaling_;
       events.new_scale = live_scale_;
       scaling_.clear();
-    } else if (moving_ == sel->id) {
+    } else if (moving_ == id) {
       events.moved = moving_;
       for (int i = 0; i < 3; ++i)
         events.new_position[i] = live_position_[i];
       events.new_turn = live_turn_;
-      moving_.clear(); // the item shows where it was until the project says where it is now: a frame at most
+      moving_.clear(); // shown where it was let go of until the project says where it is now: a frame at most
       for (Placed &p : placed_)
         if (p.id == events.moved) {
           p.anchor = {live_position_[0], live_position_[1], live_position_[2]};
           p.turn = live_turn_ * kPi / 180.0f;
+        }
+      for (CameraMark &c : cameras_)
+        if (c.id == events.moved) {
+          const Look l = look_of(c);
+          const Vec3 f = forward_of(live_turn_ * kPi / 180.0f, l.pitch);
+          for (int i = 0; i < 3; ++i)
+            c.position[i] = live_position_[i];
+          c.target[0] = live_position_[0] + f.x * l.distance;
+          c.target[1] = live_position_[1] + f.y * l.distance;
+          c.target[2] = live_position_[2] + f.z * l.distance;
         }
     }
   }
@@ -477,16 +629,22 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     gizmo_drag_ = ImGuizmo::IsOver();
   }
   const auto orbit = [&](ImVec2 d) {
+    if (d.x == 0.0f && d.y == 0.0f)
+      return;
     yaw_ -= d.x * 0.008f;
     pitch_ = std::clamp(pitch_ + d.y * 0.008f, -1.5f, 1.5f);
+    events.view_changed = true;
   };
   const auto pan = [&](ImVec2 d) {
+    if (d.x == 0.0f && d.y == 0.0f)
+      return;
     // Along the camera's right and up, by as much as the ground under the target moves on the screen.
-    const float per_px = 2.0f * distance_ * std::tan(kFov * 0.5f) / size.y;
+    const float per_px = 2.0f * distance_ * std::tan(fov_ * 0.5f) / size.y;
     const float right[3] = {std::cos(yaw_), 0.0f, -std::sin(yaw_)};
     const float up[3] = {-sp * std::sin(yaw_), cp, -sp * std::cos(yaw_)};
     for (int i = 0; i < 3; ++i)
       target_[i] += (-d.x * right[i] + d.y * up[i]) * per_px;
+    events.view_changed = true;
   };
   if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left) && !gizmo_drag_ && !ImGuizmo::IsUsing()) {
     if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f))
@@ -506,19 +664,27 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     const size_t at = size_t(y) * size_t(tex_w_) + size_t(x);
     if (at < ids_.size() && ids_[at] > 0 && ids_[at] <= placed_.size())
       events.picked = placed_[ids_[at] - 1].id;
+    else if (at < ids_.size() && ids_[at] > placed_.size() && ids_[at] - placed_.size() - 1 < cameras_.size())
+      events.picked = cameras_[ids_[at] - placed_.size() - 1].id;
   }
-  if (hovered && io.MouseWheel != 0.0f)
+  if (hovered && io.MouseWheel != 0.0f) {
     distance_ = std::clamp(distance_ * std::pow(0.85f, io.MouseWheel), 0.05f, 5000.0f);
+    events.view_changed = true;
+  }
   if ((hovered || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) && !io.WantTextInput && !io.KeyCtrl) {
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false))
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
       frame(sel ? selected : "");
-    if (ImGui::IsKeyPressed(ImGuiKey_Home, false))
+      events.view_changed = true;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
       frame("");
-    if (movable_ && ImGui::IsKeyPressed(ImGuiKey_W, false))
+      events.view_changed = true;
+    }
+    if ((movable_ || sel_cam) && ImGui::IsKeyPressed(ImGuiKey_W, false))
       handle_mode_ = Handle::Move;
-    if (movable_ && ImGui::IsKeyPressed(ImGuiKey_E, false))
+    if ((movable_ || sel_cam) && ImGui::IsKeyPressed(ImGuiKey_E, false))
       handle_mode_ = Handle::Turn;
-    if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+    if (!sel_cam && ImGui::IsKeyPressed(ImGuiKey_R, false))
       handle_mode_ = Handle::Scale;
   }
   return events;

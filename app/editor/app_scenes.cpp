@@ -8,6 +8,7 @@
 #include <map>
 #include <imgui.h>
 #include "atm/base/profiler.hpp"
+#include "atm/gen/cast.hpp"
 #include "uidriver.hpp"
 #include "viewport.hpp"
 
@@ -58,8 +59,64 @@ void App::world_open_scene(const std::string &id) {
     return;
   world_scene_ = id;
   selected_placement_.clear();
-  if (scene_view_)
-    scene_view_->reframe(!id.empty());
+  world_needs_frame_ = true;
+}
+
+std::vector<SceneItem> App::scene_items(const json &scene, int &without) const {
+  const json &cast = object_in(doc_, "cast");
+  std::vector<SceneItem> items;
+  const auto item_of = [&](const std::string &key, const json &entry) {
+    const std::string rel = atm::gen::cast_model(entry);
+    const fs::path raw(std::u8string(rel.begin(), rel.end()));
+    const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
+    const std::u8string u8 = abs.u8string();
+    const json &model = entry["model"];
+    SceneItem item;
+    item.id = key;
+    item.name = entry.value("name", key);
+    item.path.assign(u8.begin(), u8.end());
+    item.scale = model.value("scale", 1.0f);
+    item.up_z = model.value("up", std::string("y")) == "z";
+    item.placed = true;
+    return item;
+  };
+  // The set, around everything and not picked; then each placement where it stands.
+  const std::string set = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string();
+  if (const json &entry = object_in(cast, set.c_str()); !set.empty() && !atm::gen::cast_model(entry).empty()) {
+    SceneItem item = item_of("set:" + set, entry);
+    item.pickable = false;
+    items.push_back(std::move(item));
+  }
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
+    const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
+    if (atm::gen::cast_model(entry).empty()) {
+      ++without;
+      continue;
+    }
+    SceneItem item = item_of(p.key(), entry);
+    const json pos = p->value("position", json::array({0.0, 0.0, 0.0}));
+    for (int i = 0; i < 3; ++i)
+      item.position[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
+    item.turn = p->value("turn", 0.0f);
+    items.push_back(std::move(item));
+  }
+  return items;
+}
+
+void App::use_view(int owner) {
+  if (!scene_view_)
+    scene_view_ = std::make_unique<SceneView>();
+  if (view_owner_ == owner)
+    return;
+  orbits_[view_owner_] = scene_view_->orbit();
+  has_orbit_[view_owner_] = true;
+  view_owner_ = owner;
+  if (has_orbit_[owner]) {
+    scene_view_->set_orbit(orbits_[owner]);
+  } else {
+    scene_view_->set_orbit(Orbit{}); // its own lens, not the one a shot's camera was seen through
+    scene_view_->reframe(owner != 0 || !world_scene_.empty());
+  }
 }
 
 void App::world_new_scene() {

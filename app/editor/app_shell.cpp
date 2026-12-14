@@ -189,10 +189,18 @@ void App::frame(double dt) {
     draw_toasts();
     return;
   }
-  if (ws_ == Workspace::World) { // its own dock layout; the panels of the video editor keep their places
+  if (ws_ == Workspace::World || ws_ == Workspace::Shot) { // their own dock layouts; the panels of the others keep their places
     if (dock_root_)
       ImGui::DockSpace(dock_root_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
-    draw_world();
+    if (ws_ == Workspace::World) {
+      if (shot_dock_)
+        ImGui::DockSpace(shot_dock_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
+      draw_world();
+    } else {
+      if (world_dock_)
+        ImGui::DockSpace(world_dock_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
+      draw_shot_workspace();
+    }
     draw_export();
     draw_asr_offer();
     draw_shortcuts_sheet();
@@ -206,6 +214,8 @@ void App::frame(double dt) {
     ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_KeepAliveOnly);
     if (world_dock_)
       ImGui::DockSpace(world_dock_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
+    if (shot_dock_)
+      ImGui::DockSpace(shot_dock_, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_KeepAliveOnly);
     draw_workflows();
     draw_export();
     draw_asr_offer();
@@ -503,10 +513,12 @@ void App::draw_menu() {
       ImGui::Separator();
       ImGui::MenuItem("Profiler", nullptr, &show_profiler_);
       ImGui::Separator();
-      if (ImGui::MenuItem("Reset the panel layout", nullptr, false, open && (ws_ == Workspace::Edit || ws_ == Workspace::World)))
+      if (ImGui::MenuItem("Reset the panel layout", nullptr, false, open && ws_ != Workspace::Generate))
         pending_ = [this] {
           if (ws_ == Workspace::World)
             build_layout_world(world_dock_, true);
+          else if (ws_ == Workspace::Shot)
+            build_layout_shot(shot_dock_, true);
           else
             build_layout(dock_root_, true);
         };
@@ -529,7 +541,7 @@ void App::draw_menu() {
     });
     const float menus_end = mx;
 
-    // The workspace tabs, centred. Shot is not built yet.
+    // The workspace tabs, centred.
     static const char *kModes[] = {"World", "Shot", "Generate", "Edit"};
     const std::span<const char *const> modes = open ? std::span<const char *const>(kModes) : std::span<const char *const>(); // no project: no modes
     float total = 8.0f;
@@ -546,28 +558,29 @@ void App::draw_menu() {
     for (const char *m : modes) {
       const float mw = text_size(m).x + 28.0f;
       const std::string mode_name = m;
-      const bool built = mode_name != "Shot";
       const bool active = mode_name == kModes[int(ws_)];
       if (active)
         dl->AddRectFilled(ImVec2(origin.x + x, origin.y + 11.0f), ImVec2(origin.x + x + mw, origin.y + 39.0f),
                           hex(look::raised), 14.0f);
-      dl->AddText(ImVec2(origin.x + x + 14.0f, origin.y + 16.0f), active ? hex(look::accent) : hex(built ? look::fg2 : look::fg3), m);
+      dl->AddText(ImVec2(origin.x + x + 14.0f, origin.y + 16.0f), active ? hex(look::accent) : hex(look::fg2), m);
       if (!active) {
         ImGui::SetCursorPos(ImVec2(x, 11.0f));
         ImGui::InvisibleButton(m, ImVec2(mw, 28.0f));
         ui_mark("mode:" + mode_name);
-        if (!built && ImGui::IsItemHovered())
-          ImGui::SetTooltip("The %s workspace is not built yet: shots with a camera and the cast placed in a set", m);
-        else if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", mode_name == "World" ? "The cast as an outliner: characters, places and props, their pictures and where they are used"
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", mode_name == "World" ? "The scenes and the cast: characters, places and props, placed in 3D"
+                                  : mode_name == "Shot"  ? "The shots: a camera on a scene, with its lens, seen through or from anywhere"
                                   : mode_name == "Generate" ? "The workflow of the selected clip: the nodes that make its picture and sound"
                                                             : "The video editor: media, monitor, timeline");
-        if (built && open && ImGui::IsItemClicked()) {
+        if (open && ImGui::IsItemClicked()) {
           if (mode_name == "Edit") {
             ws_ = Workspace::Edit;
           } else if (mode_name == "World") {
             play(false);
             ws_ = Workspace::World;
+          } else if (mode_name == "Shot") {
+            play(false);
+            ws_ = Workspace::Shot;
           } else { // the workflow of the selected clip when it has one, else the one that was open, else the first
             const ClipUi *sel = selected();
             open_workflow(sel && sel->is_generative ? sel->id : wf_id_);

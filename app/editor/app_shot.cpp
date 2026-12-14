@@ -1,0 +1,608 @@
+// The Shot workspace (docs/plans/world-and-3d-workspace.md, Step 3c): a shot is a camera on a scene (atm_gen world.hpp). On the
+// left the shots of each scene; in the middle the scene through the shot's camera, in the Sequence's frame shape (moving the view
+// there moves the camera), or a free view with every shot's camera drawn as a wire frustum; on the right the shot's name, lens
+// and camera. Every change is one of the engine's shot.* or scene.* Tools, so Undo takes it back.
+#include "app_support.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <imgui.h>
+#include <imgui_internal.h>
+#include "atm/base/profiler.hpp"
+#include "uidriver.hpp"
+#include "viewport.hpp"
+
+namespace atm::editor {
+
+namespace {
+
+constexpr double kPiD = 3.14159265358979;
+
+std::string mark_of(std::string name) {
+  std::replace(name.begin(), name.end(), ' ', '_');
+  return name;
+}
+
+std::vector<std::pair<std::string, const json *>> scenes_in_order(const json &doc) {
+  std::vector<std::pair<std::string, const json *>> out;
+  const json &scenes = object_in(doc, "scenes");
+  const auto order = doc.is_object() ? doc.find("scene_order") : doc.end();
+  if (doc.is_object() && order != doc.end() && order->is_array())
+    for (const json &id : *order)
+      if (id.is_string() && scenes.contains(id.get<std::string>()) && scenes[id.get<std::string>()].is_object())
+        out.emplace_back(id.get<std::string>(), &scenes[id.get<std::string>()]);
+  return out;
+}
+
+std::vector<std::pair<std::string, const json *>> shots_in_order(const json &scene) {
+  std::vector<std::pair<std::string, const json *>> out;
+  const json &shots = object_in(scene, "shots");
+  const auto order = scene.find("shot_order");
+  if (order != scene.end() && order->is_array())
+    for (const json &id : *order)
+      if (id.is_string() && shots.contains(id.get<std::string>()) && shots[id.get<std::string>()].is_object())
+        out.emplace_back(id.get<std::string>(), &shots[id.get<std::string>()]);
+  return out;
+}
+
+bool point_of(const json &camera, const char *key, float out[3]) {
+  const json v = camera.value(key, json());
+  if (!v.is_array() || v.size() != 3)
+    return false;
+  for (size_t i = 0; i < 3; ++i) {
+    if (!v[i].is_number())
+      return false;
+    out[i] = v[i].get<float>();
+  }
+  return true;
+}
+
+double r3(double v) { return std::round(v * 1000.0) / 1000.0; }
+
+void eye_of(const Orbit &o, float position[3], float target[3]) {
+  const float cp = std::cos(o.pitch), sp = std::sin(o.pitch);
+  position[0] = o.target[0] + o.distance * cp * std::sin(o.yaw);
+  position[1] = o.target[1] + o.distance * sp;
+  position[2] = o.target[2] + o.distance * cp * std::cos(o.yaw);
+  for (int i = 0; i < 3; ++i)
+    target[i] = o.target[i];
+}
+
+} // namespace
+
+float App::shot_fov_y(double lens_mm) const {
+  const double aspect = double(std::max(1, canvas_w_)) / double(std::max(1, canvas_h_));
+  return float(2.0 * std::atan(18.0 / (std::max(1.0, lens_mm) * aspect))); // 36 mm across the frame's width
+}
+
+void App::draw_shot_workspace() {
+  ATM_PROFILE_SCOPE("ui.shot");
+  const json &scenes = object_in(doc_, "scenes");
+  // The selection follows the project (an Undo, another session): a shot that is gone is let go of; with none, the first.
+  if (!selected_shot_.empty() && !object_in(object_in(scenes, shot_scene_.c_str()), "shots").contains(selected_shot_)) {
+    selected_shot_.clear();
+    shot_scene_.clear();
+  }
+  if (selected_shot_.empty())
+    for (const auto &[sid, scene] : scenes_in_order(doc_))
+      if (const auto shots = shots_in_order(*scene); !shots.empty()) {
+        shot_select(sid, shots.front().first);
+        break;
+      }
+  if (!shot_scene_.empty() && world_scene_ != shot_scene_)
+    world_open_scene(shot_scene_); // the open scene is the same in World
+  if (!selected_placement_.empty() && !object_in(object_in(scenes, shot_scene_.c_str()), "placements").contains(selected_placement_))
+    selected_placement_.clear();
+
+  shot_dock_ = ImHashStr("attome.workspace.shot.1");
+  ImGui::DockSpaceOverViewport(shot_dock_, ImGui::GetMainViewport());
+  if (!shot_layout_done_)
+    build_layout_shot(shot_dock_);
+  draw_shots_panel();
+  draw_shot_view();
+  draw_shot_properties();
+}
+
+void App::build_layout_shot(unsigned dock_id, bool force) {
+  shot_layout_done_ = true;
+  if (!force && ImGui::DockBuilderGetNode(dock_id) && ImGui::DockBuilderGetNode(dock_id)->IsSplitNode())
+    return; // a saved layout was loaded
+  ImGui::DockBuilderRemoveNode(dock_id);
+  ImGui::DockBuilderAddNode(dock_id, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(dock_id, ImGui::GetMainViewport()->WorkSize);
+  const float width = std::max(1.0f, ImGui::GetMainViewport()->WorkSize.x);
+  const float left_share = std::clamp(0.18f * 1600.0f / width, 0.16f, 0.30f);
+  const float right_share = std::clamp(0.22f * 1600.0f * (1.0f - 0.18f) / (width * (1.0f - left_share)), 0.20f, 0.38f);
+  ImGuiID left = 0, rest = 0, right = 0, center = 0;
+  ImGui::DockBuilderSplitNode(dock_id, ImGuiDir_Left, left_share, &left, &rest);
+  ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, right_share, &right, &center);
+  ImGui::DockBuilderDockWindow("Shots", left);
+  ImGui::DockBuilderDockWindow("Camera", center);
+  ImGui::DockBuilderDockWindow("Shot", right);
+  ImGui::DockBuilderFinish(dock_id);
+  for (const ImGuiID id : {left, center, right}) // one window in each: they draw their own header
+    if (ImGuiDockNode *node = ImGui::DockBuilderGetNode(id))
+      node->SetLocalFlags(node->LocalFlags | ImGuiDockNodeFlags_HiddenTabBar);
+}
+
+void App::shot_select(const std::string &scene, const std::string &shot) {
+  if (shot_scene_ != scene)
+    shot_needs_frame_ = true;
+  if (selected_shot_ != shot) {
+    shot_flying_ = false;
+    shot_lens_active_ = shot_cam_active_ = shot_name_active_ = false;
+  }
+  shot_scene_ = scene;
+  selected_shot_ = shot;
+}
+
+void App::shot_new(const std::string &scene) {
+  json made;
+  if (!rpc("shot.create", {{"project", project_path_}, {"scene", scene}}, made))
+    return;
+  refresh();
+  shot_select(scene, made.value("id", std::string()));
+  shot_camera_view_ = true;
+  say("Added \"" + made.value("name", std::string()) + "\". Move the view to frame it: it is the shot's camera.", false, true);
+}
+
+void App::shot_set_camera(json camera) {
+  if (selected_shot_.empty())
+    return;
+  json done;
+  if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"camera", std::move(camera)}}, done))
+    refresh();
+}
+
+void App::shot_camera_from_view() {
+  float position[3], target[3];
+  if (view_owner_ == 1 && scene_view_)
+    scene_view_->eye(position, target);
+  else if (has_orbit_[1])
+    eye_of(orbits_[1], position, target);
+  else
+    return;
+  shot_set_camera({{"position", {r3(position[0]), r3(position[1]), r3(position[2])}}, {"target", {r3(target[0]), r3(target[1]), r3(target[2])}}});
+  say("The shot's camera is where the free view was.", false, true);
+}
+
+// ---- the Shots panel: each scene and its shots -------------------------------------------------------------------------------------
+
+void App::draw_shots_panel() {
+  ATM_PROFILE_SCOPE("ui.shots");
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, hexv(look::panel));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 12.0f));
+  ImGui::Begin("Shots", nullptr, ImGuiWindowFlags_NoTitleBar);
+  solo_panel();
+  ImGui::PopStyleVar();
+  ImGui::PopStyleColor();
+  shots_focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  ImGui::PushFont(g_fonts.bold, 15.0f);
+  ImGui::TextUnformatted("Shots");
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+  const auto scenes = scenes_in_order(doc_);
+  if (scenes.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::fg3), "No scenes yet. A shot is a camera on a scene: make a scene in World and place the cast in it.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    if (soft_button("shot_open_world", "Open World", ImVec2(0.0f, 28.0f)))
+      ws_ = Workspace::World;
+    ImGui::End();
+    return;
+  }
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  const float row_w = ImGui::GetContentRegionAvail().x;
+  std::string menu_shot, menu_scene;
+  for (const auto &[sid, scene] : scenes) {
+    const std::string name = scene->value("name", sid);
+    ImGui::PushID(sid.c_str());
+    // The scene's row: its name and a + that adds a shot to it.
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float h = 28.0f;
+    ImGui::Dummy(ImVec2(std::max(1.0f, row_w - 30.0f), h));
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::InvisibleButton("##add", ImVec2(30.0f, h));
+    ui_mark("button:shot_new:" + mark_of(name));
+    const bool add_hot = ImGui::IsItemHovered();
+    if (add_hot)
+      ImGui::SetTooltip("Add a shot of %s", name.c_str());
+    if (ImGui::IsItemClicked())
+      pending_ = [this, sid] { shot_new(sid); };
+    ImGui::PushFont(g_fonts.bold, 13.0f);
+    const std::string title = ellipsize(name, row_w - 40.0f);
+    dl->AddText(ImVec2(at.x + 4.0f, at.y + h * 0.5f - text_size(title.c_str()).y * 0.5f), hex(look::fg2), title.c_str());
+    ImGui::PopFont();
+    {
+      const ImVec2 a(at.x + row_w - 26.0f, at.y + 3.0f), b(a.x + 22.0f, a.y + 22.0f);
+      if (add_hot)
+        dl->AddRectFilled(a, b, hex(look::raised), 6.0f);
+      const std::string g = glyph(icon::add);
+      ImGui::PushFont(g_fonts.ui, 13.0f);
+      const ImVec2 gs = text_size(g.c_str());
+      dl->AddText(ImVec2(a.x + (22.0f - gs.x) * 0.5f, a.y + (22.0f - gs.y) * 0.5f), hex(add_hot ? look::accent : look::fg3), g.c_str());
+      ImGui::PopFont();
+    }
+    const auto shots = shots_in_order(*scene);
+    for (const auto &[hid, shot] : shots) {
+      const std::string label = shot->value("name", hid);
+      ImGui::PushID(hid.c_str());
+      const ImVec2 p = ImGui::GetCursorScreenPos();
+      const float rh = 30.0f;
+      ImGui::InvisibleButton("##row", ImVec2(std::max(1.0f, row_w), rh));
+      ui_mark("shot:" + mark_of(name) + "/" + mark_of(label));
+      const bool hot = ImGui::IsItemHovered(), selected = hid == selected_shot_;
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        shot_select(sid, hid);
+        selected_placement_.clear();
+        shot_camera_picked_ = !shot_camera_view_;
+      }
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        menu_shot = hid;
+        menu_scene = sid;
+      }
+      if (hot)
+        ImGui::SetTooltip("%s. Click to look through its camera; right-click for more.", label.c_str());
+      if (selected)
+        dl->AddRectFilled(p, ImVec2(p.x + row_w, p.y + rh), hex(look::accent, 46), 6.0f);
+      else if (hot)
+        dl->AddRectFilled(p, ImVec2(p.x + row_w, p.y + rh), hex(look::raised, 150), 6.0f);
+      const json camera = shot->value("camera", json::object());
+      char lens[32];
+      std::snprintf(lens, sizeof lens, "%.0f mm", camera.value("lens_mm", 35.0));
+      ImGui::PushFont(g_fonts.ui, 14.0f);
+      const std::string shown = ellipsize(label, row_w - 80.0f);
+      dl->AddText(ImVec2(p.x + 18.0f, p.y + rh * 0.5f - text_size(shown.c_str()).y * 0.5f), hex(selected ? look::fg : look::fg2), shown.c_str());
+      ImGui::PopFont();
+      dl->AddText(ImVec2(p.x + row_w - text_size(lens).x - 10.0f, p.y + rh * 0.5f - text_size(lens).y * 0.5f), hex(look::fg3), lens);
+      ImGui::PopID();
+    }
+    if (shots.empty()) {
+      ImGui::Dummy(ImVec2(0.0f, 0.0f));
+      ImGui::SameLine(18.0f);
+      ImGui::TextColored(hexv(look::fg3), "No shots yet: + adds one");
+    }
+    ImGui::PopID();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  }
+  if (!menu_shot.empty())
+    ImGui::OpenPopup("##shot_menu");
+  if (ImGui::BeginPopup("##shot_menu")) {
+    if (menu_item("Delete the shot", "Del") && !selected_shot_.empty())
+      pending_ = [this] {
+        json done;
+        const std::string name = object_in(object_in(object_in(object_in(doc_, "scenes"), shot_scene_.c_str()), "shots"), selected_shot_.c_str()).value("name", selected_shot_);
+        if (rpc("shot.delete", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, done)) {
+          selected_shot_.clear();
+          refresh();
+          say("Took the shot \"" + name + "\" out. Ctrl+Z brings it back.", false, true);
+        }
+      };
+    ImGui::EndPopup();
+  }
+  panel_hint("Each shot is a camera on its scene; every shot of a scene shows the same blocking. Click one to look through its camera.");
+  ImGui::End();
+}
+
+// ---- the Camera: through the shot's camera, or a free view ----------------------------------------------------------------------------
+
+void App::draw_shot_view() {
+  ATM_PROFILE_SCOPE("ui.shot_view");
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, hexv(look::stage_b));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  ImGui::Begin("Camera", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  ImGui::PopStyleVar();
+  ImGui::PopStyleColor();
+  solo_panel();
+  shot_view_focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  const json &cast = object_in(doc_, "cast");
+  const json &scene = object_in(object_in(doc_, "scenes"), shot_scene_.c_str());
+  const json &shot = object_in(object_in(scene, "shots"), selected_shot_.c_str());
+  if (selected_shot_.empty() || shot.empty()) {
+    const char *text = object_in(doc_, "scenes").empty() ? "Make a scene in World first: a shot is a camera on a scene."
+                                                         : "Add a shot with + beside a scene in Shots.";
+    const ImVec2 ts = text_size(text);
+    dl->AddText(ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + avail.y * 0.45f), hex(look::fg3), text);
+    ImGui::Dummy(avail);
+    ImGui::End();
+    return;
+  }
+  const json camera = shot.value("camera", json::object());
+  const double lens = shot_lens_active_ ? double(shot_lens_edit_) : camera.value("lens_mm", 35.0);
+  const float aspect = float(std::max(1, canvas_w_)) / float(std::max(1, canvas_h_));
+  int without = 0;
+  use_view(shot_camera_view_ ? 2 : 1);
+  scene_view_->set_items(scene_items(scene, without));
+
+  // In the camera view the picture has the frame's shape, with dark bars round it; the free view fills the panel.
+  ImVec2 at = p0, size = avail;
+  float position[3] = {0.0f, 1.6f, 6.0f}, target[3] = {0.0f, 1.2f, 0.0f};
+  const bool have_camera = point_of(camera, "position", position) && point_of(camera, "target", target);
+  if (shot_camera_view_) {
+    if (avail.x / std::max(1.0f, avail.y) > aspect)
+      size = ImVec2(avail.y * aspect, avail.y);
+    else
+      size = ImVec2(avail.x, avail.x / aspect);
+    at = ImVec2(p0.x + (avail.x - size.x) * 0.5f, p0.y + (avail.y - size.y) * 0.5f);
+    dl->AddRectFilled(p0, ImVec2(p0.x + avail.x, p0.y + avail.y), IM_COL32(6, 7, 10, 255));
+    if (!shot_flying_ && have_camera)
+      scene_view_->look_from(position, target, shot_fov_y(lens));
+    else if (shot_flying_ || !have_camera) {
+      Orbit o = scene_view_->orbit();
+      o.fov_y = shot_fov_y(lens);
+      scene_view_->set_orbit(o);
+    }
+    scene_view_->set_cameras({});
+  } else {
+    if (shot_needs_frame_) {
+      scene_view_->reframe(true);
+      shot_needs_frame_ = false;
+    }
+    std::vector<CameraMark> marks;
+    for (const auto &[hid, s] : shots_in_order(scene)) {
+      CameraMark m;
+      m.id = hid;
+      const json c = s->value("camera", json::object());
+      if (!point_of(c, "position", m.position) || !point_of(c, "target", m.target))
+        continue;
+      m.fov_y = shot_fov_y(hid == selected_shot_ ? lens : c.value("lens_mm", 35.0));
+      m.aspect = aspect;
+      marks.push_back(m);
+    }
+    scene_view_->set_cameras(std::move(marks));
+  }
+  const std::string selected = !selected_placement_.empty() ? selected_placement_ : (!shot_camera_view_ && shot_camera_picked_ ? selected_shot_ : std::string());
+  const bool camera_selected = selected == selected_shot_ && !selected.empty();
+
+  // The tools, over the picture: which view, Camera from view, and the handle's mode.
+  const auto toolbar = [&] {
+    float x = at.x + 12.0f;
+    const auto tool = [&](const char *id, const char *label, bool on, const char *tip) {
+      ImGui::SetCursorScreenPos(ImVec2(x, at.y + 12.0f));
+      const float w = text_size(label).x + 24.0f;
+      const bool hit = soft_button(id, label, ImVec2(w, 28.0f), true, on);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tip);
+      x += w + 6.0f;
+      return hit;
+    };
+    if (tool("shot_view_camera", "Camera", shot_camera_view_, "Look through the shot's camera: moving the view moves the camera"))
+      shot_camera_view_ = true;
+    if (tool("shot_view_free", "Free", !shot_camera_view_, "Look from anywhere: the shots' cameras are drawn; select one to move or turn it")) {
+      shot_camera_view_ = false;
+      shot_camera_picked_ = true;
+    }
+    if (!shot_camera_view_ && tool("shot_camera_from_view", "Camera from view", false, "Put the shot's camera where this view looks from"))
+      pending_ = [this] { shot_camera_from_view(); };
+    if (selected.empty())
+      return;
+    struct Mode {
+      const char *id, *label;
+      Handle mode;
+    };
+    std::vector<Mode> modes = {{"shot_move", "Move  W", Handle::Move}, {"shot_turn", "Turn  E", Handle::Turn}};
+    if (!camera_selected)
+      modes.push_back({"shot_scale", "Scale  R", Handle::Scale});
+    float right = at.x + size.x - 12.0f;
+    for (const Mode &m : modes)
+      right -= text_size(m.label).x + 24.0f + 6.0f;
+    for (const Mode &m : modes) {
+      ImGui::SetCursorScreenPos(ImVec2(right, at.y + 12.0f));
+      const float w = text_size(m.label).x + 24.0f;
+      if (soft_button(m.id, m.label, ImVec2(w, 28.0f), true, scene_view_->handle() == m.mode))
+        scene_view_->set_handle(m.mode);
+      right += w + 6.0f;
+    }
+  };
+  ImGui::SetCursorScreenPos(at);
+  const SceneEvents ev = scene_view_->draw(renderer_, size, selected, toolbar);
+  ui_mark("shot_view");
+  if (ImVec2 h; scene_view_->handle_at(h) && h.x > at.x + 8.0f && h.y > at.y + 8.0f && h.x < at.x + size.x - 8.0f && h.y < at.y + size.y - 8.0f) {
+    ImGui::SetCursorScreenPos(ImVec2(h.x - 5.0f, h.y - 5.0f));
+    ImGui::Dummy(ImVec2(10.0f, 10.0f));
+    ui_mark("shot_handle");
+  }
+  if (ImVec2 h; scene_view_->handle_arrow_at(h) && h.x > at.x + 8.0f && h.y > at.y + 8.0f && h.x < at.x + size.x - 8.0f && h.y < at.y + size.y - 8.0f) {
+    ImGui::SetCursorScreenPos(ImVec2(h.x - 2.0f, h.y - 2.0f));
+    ImGui::Dummy(ImVec2(4.0f, 4.0f));
+    ui_mark("shot_handle_arrow");
+  }
+
+  // Words over the picture: the shot and its lens, the frame, what cannot be shown, how to move about.
+  const auto note = [&](ImVec2 where, const std::string &text, uint32_t colour) {
+    const ImVec2 ts = text_size(text.c_str());
+    dl->AddRectFilled(ImVec2(where.x - 6.0f, where.y - 3.0f), ImVec2(where.x + ts.x + 6.0f, where.y + ts.y + 3.0f), IM_COL32(0, 0, 0, 150), 5.0f);
+    dl->AddText(where, hex(colour), text.c_str());
+    return ts.y + 10.0f;
+  };
+  float y = at.y + 52.0f;
+  char line[200];
+  std::snprintf(line, sizeof line, "%s   %.0f mm   %d x %d", shot.value("name", selected_shot_).c_str(), lens, canvas_w_, canvas_h_);
+  y += note(ImVec2(at.x + 14.0f, y), line, look::fg);
+  if (!scene_view_->error().empty())
+    y += note(ImVec2(at.x + 14.0f, y), "3D cannot be drawn here: " + scene_view_->error(), look::blocked);
+  else if (scene_view_->shown() == 0)
+    y += note(ImVec2(at.x + 14.0f, y), without > 0 ? "What is placed in this scene has no 3D model yet." : "Nothing is placed in this scene yet: place the cast in World.",
+              look::fg3);
+  if (!selected_placement_.empty() && cast.contains(selected_entity_))
+    y += note(ImVec2(at.x + 14.0f, y), cast[selected_entity_].value("name", selected_entity_), look::fg2);
+  const std::string help = shot_camera_view_ ? "Drag: circle round what it looks at   Right-drag: move the camera   Wheel: nearer   Click: select"
+                                             : "Drag: orbit   Right-drag: pan   Wheel: nearer   Click a camera or the cast to select it   W / E / R: the handle";
+  note(ImVec2(at.x + 14.0f, at.y + size.y - text_size(help.c_str()).y - 12.0f), help, look::fg3);
+
+  // The camera view moved the camera: saved when the mouse has rested a moment (one edit, not one for every step of a drag).
+  const double now = ImGui::GetTime();
+  if (shot_camera_view_ && ev.view_changed) {
+    shot_flying_ = true;
+    shot_flown_at_ = now;
+  }
+  if (shot_flying_ && !ImGui::IsAnyMouseDown() && now - shot_flown_at_ > 0.35) {
+    float pos[3], tgt[3];
+    scene_view_->eye(pos, tgt);
+    shot_flying_ = false;
+    shot_set_camera({{"position", {r3(pos[0]), r3(pos[1]), r3(pos[2])}}, {"target", {r3(tgt[0]), r3(tgt[1]), r3(tgt[2])}}});
+  }
+
+  if (ev.clicked) {
+    const json &placements = object_in(scene, "placements");
+    if (ev.picked.empty()) {
+      selected_placement_.clear();
+      shot_camera_picked_ = false;
+      if (!selected_entity_.empty()) {
+        cast_editing_ = false;
+        selected_entity_.clear();
+        clear_pick();
+      }
+    } else if (placements.contains(ev.picked)) {
+      world_select(placements[ev.picked].value("entry", std::string()));
+      selected_placement_ = ev.picked;
+      shot_camera_picked_ = false;
+    } else { // a camera
+      shot_select(shot_scene_, ev.picked);
+      selected_placement_.clear();
+      shot_camera_picked_ = true;
+    }
+  }
+  if (!ev.scaled.empty() && ev.scaled == selected_placement_)
+    cast_set_model({{"scale", std::round(double(ev.new_scale) * 1000.0) / 1000.0}});
+  if (!ev.moved.empty() && ev.moved == selected_placement_) {
+    float turn = ev.new_turn;
+    while (turn > 180.0f)
+      turn -= 360.0f;
+    while (turn <= -180.0f)
+      turn += 360.0f;
+    world_scene_update({{"move", json::array({{{"placement", ev.moved},
+                                               {"position", {r3(ev.new_position[0]), r3(ev.new_position[1]), r3(ev.new_position[2])}},
+                                               {"turn", std::round(double(turn) * 10.0) / 10.0}}})}},
+                       "move");
+  } else if (!ev.moved.empty() && ev.moved == selected_shot_ && have_camera) {
+    // Moved: the target goes with it. Turned: it looks another way around up, as high or low as before, as far.
+    const float fx = target[0] - position[0], fy = target[1] - position[1], fz = target[2] - position[2];
+    const float d = std::max(1e-4f, std::sqrt(fx * fx + fy * fy + fz * fz));
+    const float pitch = std::asin(std::clamp(fy / d, -1.0f, 1.0f)), yaw = ev.new_turn * float(kPiD) / 180.0f;
+    const float nx = ev.new_position[0] + d * std::cos(pitch) * std::sin(yaw), ny = ev.new_position[1] + d * std::sin(pitch),
+                nz = ev.new_position[2] + d * std::cos(pitch) * std::cos(yaw);
+    shot_set_camera({{"position", {r3(ev.new_position[0]), r3(ev.new_position[1]), r3(ev.new_position[2])}}, {"target", {r3(nx), r3(ny), r3(nz)}}});
+  }
+  ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + avail.y));
+  ImGui::Dummy(ImVec2(0.0f, 0.0f));
+  ImGui::End();
+}
+
+// ---- the Shot panel: name, lens and camera ---------------------------------------------------------------------------------------------
+
+void App::draw_shot_properties() {
+  ATM_PROFILE_SCOPE("ui.shot_properties");
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, hexv(look::panel));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+  ImGui::Begin("Shot", nullptr, ImGuiWindowFlags_NoTitleBar);
+  solo_panel();
+  ImGui::PopStyleVar();
+  ImGui::PopStyleColor();
+  const json &scene = object_in(object_in(doc_, "scenes"), shot_scene_.c_str());
+  const json &shot = object_in(object_in(scene, "shots"), selected_shot_.c_str());
+  if (!selected_placement_.empty())
+    draw_placement_form();
+  ImGui::PushFont(g_fonts.bold, 15.0f);
+  ImGui::TextUnformatted("Shot");
+  ImGui::PopFont();
+  if (shot.empty()) {
+    panel_hint("The name, lens and camera of the shot selected in Shots.");
+    ImGui::End();
+    return;
+  }
+  ImGui::TextColored(hexv(look::fg3), "in %s", scene.value("name", shot_scene_).c_str());
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  const json camera = shot.value("camera", json::object());
+
+  if (!shot_name_active_)
+    std::snprintf(shot_name_buf_, sizeof shot_name_buf_, "%s", shot.value("name", std::string()).c_str());
+  ImGui::TextColored(hexv(look::fg3), "Name");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputText("##shot_name", shot_name_buf_, sizeof shot_name_buf_);
+  ui_mark("field:shot_name");
+  shot_name_active_ = ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit() && shot_name_buf_[0])
+    pending_ = [this, name = std::string(shot_name_buf_)] {
+      json done;
+      if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"name", name}}, done))
+        refresh();
+    };
+
+  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::TextColored(hexv(look::fg3), "Lens (focal length on a full-frame camera)");
+  if (!shot_lens_active_)
+    shot_lens_edit_ = camera.value("lens_mm", 35.0f);
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::DragFloat("##shot_lens", &shot_lens_edit_, 0.25f, 4.0f, 1200.0f, "%.0f mm", ImGuiSliderFlags_AlwaysClamp);
+  ui_mark("field:shot_lens");
+  shot_lens_active_ = ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit())
+    pending_ = [this, lens = std::round(double(shot_lens_edit_) * 10.0) / 10.0] { shot_set_camera({{"lens_mm", lens}}); };
+  for (const int mm : {18, 24, 35, 50, 85, 135}) {
+    char id[24], label[16];
+    std::snprintf(id, sizeof id, "lens_%d", mm);
+    std::snprintf(label, sizeof label, "%d", mm);
+    if (mm != 18)
+      ImGui::SameLine(0.0f, 4.0f);
+    const bool on = std::fabs(camera.value("lens_mm", 35.0) - mm) < 0.05;
+    if (soft_button(id, label, ImVec2(0.0f, 26.0f), true, on))
+      pending_ = [this, mm] { shot_set_camera({{"lens_mm", mm}}); };
+  }
+  ImGui::TextColored(hexv(look::fg3), "18 wide, 35 normal, 85 portrait, 135 tele");
+
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  if (!shot_cam_active_) {
+    float p[3] = {0.0f, 1.6f, 6.0f}, t[3] = {0.0f, 1.2f, 0.0f};
+    point_of(camera, "position", p);
+    point_of(camera, "target", t);
+    for (int i = 0; i < 3; ++i) {
+      shot_cam_edit_[i] = p[i];
+      shot_cam_edit_[3 + i] = t[i];
+    }
+  }
+  bool active = false;
+  ImGui::TextColored(hexv(look::fg3), "Camera at (m)");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::DragFloat3("##shot_position", shot_cam_edit_, 0.01f, -1000.0f, 1000.0f, "%.2f");
+  ui_mark("field:shot_position");
+  active = active || ImGui::IsItemActive();
+  const bool moved = ImGui::IsItemDeactivatedAfterEdit();
+  ImGui::TextColored(hexv(look::fg3), "Looking at (m)");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::DragFloat3("##shot_target", shot_cam_edit_ + 3, 0.01f, -1000.0f, 1000.0f, "%.2f");
+  ui_mark("field:shot_target");
+  active = active || ImGui::IsItemActive();
+  if (moved || ImGui::IsItemDeactivatedAfterEdit()) {
+    const float *e = shot_cam_edit_;
+    pending_ = [this, a = std::vector<float>(e, e + 6)] {
+      shot_set_camera({{"position", {r3(a[0]), r3(a[1]), r3(a[2])}}, {"target", {r3(a[3]), r3(a[4]), r3(a[5])}}});
+    };
+  }
+  shot_cam_active_ = active;
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  if (soft_button("shot_camera_from_free_view", "Camera from the free view", ImVec2(0.0f, 28.0f), has_orbit_[1] || view_owner_ == 1))
+    pending_ = [this] { shot_camera_from_view(); };
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Put the camera where the free view (the Free button over the picture) looks from");
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  ImGui::TextColored(hexv(look::fg2), "Frame %d x %d (the Sequence)", canvas_w_, canvas_h_);
+  ImGui::Dummy(ImVec2(0.0f, 10.0f));
+  if (soft_button("shot_delete", "Delete the shot", ImVec2(0.0f, 28.0f)))
+    pending_ = [this] {
+      json done;
+      if (rpc("shot.delete", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, done)) {
+        selected_shot_.clear();
+        refresh();
+      }
+    };
+  panel_hint("The camera is where the shot is seen from: every shot of a scene sees the same blocking. In the Camera view, drag to "
+             "turn it and right-drag to move it; or frame the Free view and use Camera from view.");
+  ImGui::End();
+}
+
+} // namespace atm::editor

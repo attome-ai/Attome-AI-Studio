@@ -25,6 +25,7 @@
 #include "client.hpp"
 #include "preview.hpp"
 #include "thumbs.hpp"
+#include "viewport.hpp"
 
 struct ImFont;
 
@@ -699,6 +700,37 @@ private:
   char scene_name_buf_[128] = {};
   bool scene_name_active_ = false;
   ImVec2 viewport_at_{}, viewport_size_{}; // where the viewport was drawn last
+  bool world_needs_frame_ = false;          // another scene was opened: the World viewport frames it when next drawn
+  // What the viewport shows of a scene: its set (not picked) and its placements; `without` counts those with no model.
+  std::vector<SceneItem> scene_items(const json &scene, int &without) const;
+  // The one SceneView serves World (0), the Shot workspace's free view (1) and its camera view (2): each keeps its own camera.
+  void use_view(int owner);
+  int view_owner_ = 0;
+  Orbit orbits_[3];
+  bool has_orbit_[3] = {};
+  // The Shot workspace (app_shot.cpp): the shots of each scene on the left, the camera in the middle (looking through the
+  // shot's camera, or a free view with the cameras drawn), the shot's lens and camera on the right.
+  void draw_shot_workspace();
+  void build_layout_shot(unsigned dock_id, bool force = false);
+  void draw_shots_panel();
+  void draw_shot_view();
+  void draw_shot_properties();
+  void shot_select(const std::string &scene, const std::string &shot);
+  void shot_new(const std::string &scene);
+  void shot_set_camera(json camera); // shot.update camera on the selected shot
+  void shot_camera_from_view();      // the selected shot's camera goes where the free view looks from
+  float shot_fov_y(double lens_mm) const; // the vertical field of view of a lens on a full-frame camera, in the Sequence's frame shape
+  unsigned shot_dock_ = 0;
+  bool shot_layout_done_ = false, shots_focused_ = false, shot_view_focused_ = false;
+  std::string selected_shot_, shot_scene_; // the shot, and the scene it is in
+  bool shot_camera_view_ = true;            // looking through the shot's camera; else the free view
+  bool shot_camera_picked_ = false;         // in the free view, the shot's camera is selected (the handle is on it)
+  bool shot_needs_frame_ = true;            // the free view frames the scene when next drawn
+  bool shot_flying_ = false;                // the camera view was moved by the mouse and is not saved yet
+  double shot_flown_at_ = 0.0;              // when it last moved (seconds)
+  float shot_lens_edit_ = 35.0f, shot_cam_edit_[6] = {};
+  bool shot_lens_active_ = false, shot_cam_active_ = false, shot_name_active_ = false;
+  char shot_name_buf_[128] = {};
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.
   struct PicTile {
     std::string key, path, tip;

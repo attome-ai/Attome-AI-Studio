@@ -188,14 +188,27 @@ void App::shortcuts() {
     }
     return;
   }
-  if (ws_ != Workspace::Edit) { // World (Shot is not built): undo and redo are the project's; Delete takes the selected entry out of the cast
+  if (ws_ != Workspace::Edit) { // World and Shot: undo and redo are the project's; Delete takes out what is selected
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
       history_step(!io.KeyShift);
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
       history_step(false);
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_entity_.empty() && (outliner_focused_ || viewport_focused_))
-      pending_ = [this] { world_delete(); };
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && (cast_editing_ || !selected_placement_.empty())) { // Esc: nothing selected
+    const bool world_keys = ws_ == Workspace::World ? (outliner_focused_ || viewport_focused_) : (shots_focused_ || shot_view_focused_);
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && world_keys) {
+      if (ws_ == Workspace::Shot && selected_placement_.empty() && !selected_shot_.empty() && shots_focused_)
+        pending_ = [this] {
+          json done;
+          if (rpc("shot.delete", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, done)) {
+            selected_shot_.clear();
+            refresh();
+            say("Took the shot out. Ctrl+Z brings it back.", false, true);
+          }
+        };
+      else if (!selected_entity_.empty() && (ws_ == Workspace::World || !selected_placement_.empty()))
+        pending_ = [this] { world_delete(); };
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && (cast_editing_ || !selected_placement_.empty() || shot_camera_picked_)) { // Esc: nothing selected
+      shot_camera_picked_ = false;
       cast_editing_ = false;
       selected_entity_.clear();
       selected_placement_.clear();
