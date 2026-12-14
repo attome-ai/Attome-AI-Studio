@@ -64,6 +64,7 @@ struct Effect {
 };
 
 class VideoDecoder;
+class Raster;
 
 // A picture a VideoDecoder decoded, kept in the GPU's memory until the decoder releases it.
 struct Picture {
@@ -168,6 +169,7 @@ public:
 
 private:
   friend class VideoDecoder; // decodes on the same device
+  friend class Raster;       // draws 3D on a device of its own (raster.hpp)
   Context() = default;
   std::unique_ptr<Impl> impl_;
 };

@@ -32,8 +32,9 @@ struct Vulkan {
   VkInstance instance = VK_NULL_HANDLE;
   VkPhysicalDevice physical = VK_NULL_HANDLE;
   VkDevice device = VK_NULL_HANDLE;
-  VkQueue queue = VK_NULL_HANDLE; // compute (and copies)
+  VkQueue queue = VK_NULL_HANDLE; // compute (and copies); it draws too when `graphics`
   uint32_t family = 0;
+  bool graphics = false; // the queue's family draws (raster.hpp): a family that does both is chosen when there is one
   // A queue that decodes H.264 (Vulkan Video), when the GPU and its driver have one; -1 when not.
   int video_family = -1;
   VkQueue video_queue = VK_NULL_HANDLE;

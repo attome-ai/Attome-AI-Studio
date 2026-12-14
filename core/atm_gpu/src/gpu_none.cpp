@@ -2,6 +2,7 @@
 // Built without the Vulkan SDK: there is no GPU path, and the CPU renderer does all the work (ADR-009).
 
 #include "atm/gpu/gpu.hpp"
+#include "atm/gpu/raster.hpp"
 #include "atm/gpu/video.hpp"
 
 #include <cmath>
@@ -54,6 +55,20 @@ Result<bool> VideoDecoder::next(Picture &) { return false; }
 void VideoDecoder::release(const Picture &) {}
 Result<void> VideoDecoder::read(const Picture &, uint8_t *) { return {}; }
 void VideoDecoder::flush() {}
+
+// raster.hpp without a GPU path: it cannot be made, so its other members are never reached.
+struct Raster::Impl {};
+Result<std::unique_ptr<Raster>> Raster::create(int) {
+  return fail(ErrorCode::EncoderUnavailable, "G_NOT_BUILT", "This build has no GPU path, so it cannot draw 3D (it was built without the Vulkan SDK).");
+}
+Raster::~Raster() = default;
+const Info &Raster::info() const { return context_->info(); }
+Result<void> Raster::set_mesh(uint64_t, const MeshData &) { return fail(ErrorCode::EncoderUnavailable, "G_NOT_BUILT", "This build has no GPU path."); }
+void Raster::forget(uint64_t) {}
+bool Raster::has_mesh(uint64_t) const { return false; }
+Result<void> Raster::render(const RasterView &, const std::vector<DrawItem> &, RasterOut &, Timing *) {
+  return fail(ErrorCode::EncoderUnavailable, "G_NOT_BUILT", "This build has no GPU path.");
+}
 
 } // namespace atm::gpu
 

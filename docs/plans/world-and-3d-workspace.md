@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2a (a 3D model on a cast entry) built 2026-12-14; 2b (graphics pipeline in atm_gpu) is next.
+Status: Step 1 built and committed 2026-12-14; Steps 2a (a 3D model on a cast entry) and 2b (3D drawing off screen in atm_gpu) built 2026-12-14; 2c (the viewport) is next.
 
 ## The idea
 
@@ -66,6 +66,14 @@ are data: URIs; one that reads files beside it is refused with the Blender expor
 for model / scale / up. Properties has a 3D MODEL row (Choose / Change, Remove, Scale, Up Y|Z); UI tests pick the file with
 ATTOME_EDITOR_PICK_CAST_MODEL. A model does not change a clip's key (Character node ports do not read it) until Step 4.
 cgltf 1.15 and imguizmo 1.10 (MIT, in the pinned vcpkg baseline) are approved to add to vcpkg.json when 2c uses them.
+
+2b as built: `atm/gpu/raster.hpp`, `Raster` with its own Context (own device and queue, never shared with the
+video renderer's threads). Vulkan 1.3 dynamic rendering; targets RGBA8 colour, R32_UINT object ID, D32 depth; two
+pipelines (triangles, lines), no culling, one light; mesh buffers in host-visible memory (device-local when offered).
+Context now prefers a queue family that computes and draws, and enables dynamicRendering. Shaders raster_vs.vert /
+raster_fs.frag (CMake compiles .vert/.frag too). Math helpers (look_at, perspective for Vulkan, inverse), grid_lines,
+box_mesh in raster_common.cpp. Tests `[gpu][raster]` (clean under validation with sync checks); `atm_bench --raster`:
+1080p colour + IDs + depth 1.6 ms a frame on an RTX 5090, two thirds of it the copy back to the CPU.
 
 Viewport (`app/editor/viewport.cpp`, new):
 - glTF via **cgltf** (MIT, vcpkg). Gizmo via **ImGuizmo** (MIT, vcpkg).

@@ -4,6 +4,7 @@
 //   atm_bench [--clips 10000] [--patches 2000]
 //   atm_bench --export          only the export scenes of F1 §7.5 (writes test clips first)
 //   atm_bench --decode          decoding speed: Media Foundation against the GPU's decoder (Vulkan Video)
+//   atm_bench --raster          3D drawn off screen (raster.hpp): a layout scene at viewport and guide sizes
 
 #include <algorithm>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include "atm/base/profiler.hpp"
 #include "atm/base/rational.hpp"
 #include "atm/gpu/gpu.hpp"
+#include "atm/gpu/raster.hpp"
 #include "atm/gpu/video.hpp"
 #include "atm/media/media.hpp"
 #include "atm/render/render.hpp"
@@ -397,6 +399,57 @@ int bench_export() {
 
 // Every frame of the export test clips decoded, by Media Foundation (as the renderer reads them now) and by the GPU's
 // decoder with each picture read back to the CPU, in frames per second.
+// The World viewport's work: a set of boxes (a stand-in for cast models) on the ground grid, drawn and read back each frame,
+// at the sizes a viewport and a guide picture have. The read-back is the price of drawing on a device the UI does not own.
+int bench_raster() {
+  auto made = atm::gpu::Raster::create();
+  if (!made) {
+    std::printf("3D drawing: no GPU raster here (%s)\n", made.error().message.c_str());
+    return 0;
+  }
+  auto &raster = **made;
+  std::printf("3D drawing off screen on %s (ms a frame, mean of 120; boxes of 12 triangles each, and the grid)\n", raster.info().device.c_str());
+  atm::prof::reset();
+  if (!raster.set_mesh(1, atm::gpu::box_mesh({-0.3f, 0.0f, -0.3f}, {0.3f, 1.7f, 0.3f})) || !raster.set_mesh(2, atm::gpu::grid_lines(50.0f, 1.0f)))
+    return 1;
+  for (const int boxes : {20, 500}) {
+    std::vector<atm::gpu::DrawItem> items(1);
+    items[0].mesh = 2;
+    items[0].id = 1;
+    for (int i = 0; i < boxes; ++i) {
+      atm::gpu::DrawItem b;
+      b.mesh = 1;
+      b.id = uint32_t(i + 2);
+      b.model = atm::gpu::translation({float(i % 25) * 1.5f - 18.0f, 0.0f, -float(i / 25) * 1.5f});
+      items.push_back(b);
+    }
+    for (const auto &[w, h] : {std::pair{1280, 720}, std::pair{1920, 1080}, std::pair{3840, 2160}}) {
+      atm::gpu::RasterView view;
+      view.width = w;
+      view.height = h;
+      view.view = atm::gpu::look_at({0.0f, 6.0f, 14.0f}, {0.0f, 0.5f, -10.0f});
+      view.projection = atm::gpu::perspective(0.9f, float(w) / float(h), 0.1f, 200.0f);
+      atm::gpu::RasterOut out;
+      out.want_depth = true;
+      atm::gpu::Timing t;
+      if (!raster.render(view, items, out, &t)) // the first makes the targets
+        return 1;
+      double total = 0.0, read = 0.0;
+      for (int f = 0; f < 120; ++f) {
+        if (!raster.render(view, items, out, &t))
+          return 1;
+        total += t.total_us;
+        read += t.download_us;
+      }
+      char name[96];
+      std::snprintf(name, sizeof name, "%d boxes, %d x %d, colour + IDs + depth", boxes, w, h);
+      std::printf("  %-52s %8.2f ms (copying out %.2f ms)\n", name, total / 120.0 / 1000.0, read / 120.0 / 1000.0);
+    }
+  }
+  std::printf("\nZone profile\n%s", atm::prof::format_report(atm::prof::snapshot()).c_str());
+  return 0;
+}
+
 int bench_decode() {
   const fs::path dir = fs::temp_directory_path() / "attome-bench-export"; // the export bench's clips, kept between runs
   fs::create_directories(dir);
@@ -500,6 +553,9 @@ int main(int argc, char **argv) {
     } else if (!std::strcmp(argv[i], "--decode")) {
       atm::prof::set_thread_name("atm-bench");
       return bench_decode();
+    } else if (!std::strcmp(argv[i], "--raster")) {
+      atm::prof::set_thread_name("atm-bench");
+      return bench_raster();
     }
   for (int i = 1; i + 1 < argc; i += 2) {
     if (!std::strcmp(argv[i], "--clips"))

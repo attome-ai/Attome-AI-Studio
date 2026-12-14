@@ -129,12 +129,13 @@ if(NOT ATM_GPU STREQUAL "off")
   if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
     set(ATM_GPU_GEN ${CMAKE_BINARY_DIR}/gen/atm_gpu)
     file(MAKE_DIRECTORY ${ATM_GPU_GEN})
-    file(GLOB ATM_GPU_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/core/atm_gpu/shaders/*.comp)
+    file(GLOB ATM_GPU_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/core/atm_gpu/shaders/*.comp ${CMAKE_SOURCE_DIR}/core/atm_gpu/shaders/*.vert
+         ${CMAKE_SOURCE_DIR}/core/atm_gpu/shaders/*.frag)
     foreach(shader ${ATM_GPU_SHADERS})
       get_filename_component(stem ${shader} NAME_WE)
       add_custom_command(OUTPUT ${ATM_GPU_GEN}/${stem}.spv.inc
                          COMMAND Vulkan::glslc --target-env=vulkan1.3 -O -mfmt=num -o ${ATM_GPU_GEN}/${stem}.spv.inc ${shader}
-                         DEPENDS ${shader} COMMENT "SPIR-V ${stem}.comp")
+                         DEPENDS ${shader} COMMENT "SPIR-V ${stem}")
       target_sources(atm_gpu PRIVATE ${ATM_GPU_GEN}/${stem}.spv.inc)
     endforeach()
     target_include_directories(atm_gpu PRIVATE ${ATM_GPU_GEN})

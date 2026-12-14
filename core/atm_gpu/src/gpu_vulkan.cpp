@@ -504,13 +504,17 @@ struct Context::Impl : Vulkan {
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, nullptr);
     std::vector<VkQueueFamilyProperties> fam(families);
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, fam.data());
+    // A family that computes and draws (the first one on the GPUs seen so far), so 3D drawing (raster.hpp) works on the
+    // same kind of device; else the first that computes.
     bool found = false;
-    for (uint32_t i = 0; i < families && !found; ++i)
-      if (fam[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-        family = i;
-        found = true;
-        timestamps = fam[i].timestampValidBits > 0;
-      }
+    for (const VkQueueFlags flags : {VkQueueFlags(VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT), VkQueueFlags(VK_QUEUE_COMPUTE_BIT)})
+      for (uint32_t i = 0; i < families && !found; ++i)
+        if ((fam[i].queueFlags & flags) == flags) {
+          family = i;
+          found = true;
+          graphics = (fam[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+          timestamps = fam[i].timestampValidBits > 0;
+        }
     if (!found)
       return fail(ErrorCode::EncoderUnavailable, "G_NO_QUEUE", "The GPU has no compute queue.");
 
@@ -532,6 +536,7 @@ struct Context::Impl : Vulkan {
     VkPhysicalDeviceVulkan13Features on13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     on13.pNext = &on12;
     on13.synchronization2 = VK_TRUE; // the barriers and timestamps below are the synchronization2 kind
+    on13.dynamicRendering = VK_TRUE; // 3D drawing without render passes (raster.hpp); every 1.3 device has it
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.pNext = &on13;
     di.queueCreateInfoCount = video_family >= 0 ? 2 : 1;
