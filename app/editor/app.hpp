@@ -681,7 +681,24 @@ private:
   bool world_layout_done_ = false, outliner_focused_ = false, viewport_focused_ = false;
   std::unique_ptr<SceneView> scene_view_;
   char outliner_filter_[64] = {};
-  bool outliner_closed_[3] = {}; // the Characters, Places and Props groups folded
+  bool outliner_closed_[4] = {}; // the Characters, Places and Props groups folded, and the Scenes group
+  // Scenes (atm_gen world.hpp): world_scene_ is the scene the viewport shows (empty: the cast's lineup); selected_placement_
+  // the placement selected in it (selected_entity_ is then the entry it stands for).
+  std::string world_scene_, selected_placement_;
+  void draw_outliner_scenes(ImDrawList *dl, float row_w);
+  void world_open_scene(const std::string &id);
+  void world_new_scene();
+  void world_place(const std::string &entry, const float *at); // at: a point on the ground; null: where the viewport looks
+  void world_unplace();                                        // takes the selected placement out of the scene
+  void world_delete();                                         // Delete: the placement in a scene, else the cast entry
+  void world_scene_update(json params, const char *what);      // scene.update on the open scene
+  void draw_placement_form();
+  void draw_scene_form();
+  float place_edit_[4] = {};       // the position and turn fields while they are typed in or dragged
+  bool place_form_active_ = false;
+  char scene_name_buf_[128] = {};
+  bool scene_name_active_ = false;
+  ImVec2 viewport_at_{}, viewport_size_{}; // where the viewport was drawn last
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.
   struct PicTile {
     std::string key, path, tip;

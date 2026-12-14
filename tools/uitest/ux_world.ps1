@@ -7,6 +7,9 @@
 #  - Properties gives an entry a 3D model (.glb), sets its up axis and takes it away (Step 2a)
 #  - the Viewport (Step 2c) stands the model on the grid, the right height; a click on it selects the entry, a click on the
 #    ground selects nothing; dragging the scale handle changes the model's scale in the project
+#  - Scenes (Step 3b): + makes a scene and opens it; a cast entry dragged from the Outliner into the viewport is placed where it
+#    is let go of; the Move arrow and the Turn ring change the placement in the project; "Place in" places one again; Delete
+#    takes a placement out of the scene (not out of the cast); the scene is renamed in Properties and Ctrl+Z undoes it
 #  - World keeps its layout when the workspace is left and opened again
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_world.ps1
@@ -107,6 +110,40 @@ try {
     'click @viewport', 'wait 600'
     'drag @viewport_handle 80 0', 'wait 1000'          # the handle's middle scales the whole model
     "shot $work\world_scaled.jpg"
+    'click @button:outliner_new_scene', 'wait 1200'   # a scene, opened in the viewport, with its form in Properties
+    'expect @outliner_scene:Scene_1'
+    'expect @field:scene_name'
+    'absent @viewport_handle'
+    'drag @outliner:Mio @viewport', 'wait 1500'       # placed where it is let go of, and selected
+    'expect @outliner_placement:Mio'
+    'expect @field:place_position'
+    'expect @viewport_handle'
+    'dblclick @field:place_position@0.15,0.5', 'wait 300'   # x typed in Properties: 0
+    'key A ctrl', 'type 0', 'key Enter', 'wait 1200'
+    'click @button:viewport_move', 'wait 400'
+    'drag @viewport_handle_arrow 60 0', 'wait 1200'   # along +x
+    "shot $work\scene_moved.jpg"
+    'click @button:viewport_turn', 'wait 400'
+    'drag @viewport_handle_arrow 0 40', 'wait 1200'   # round the ring
+    "shot $work\scene_turned.jpg"
+    'rclick @outliner:Mio', 'wait 400'
+    'click @menuitem:Place_in_Scene_1', 'wait 1200'
+    'expect @outliner_placement:Mio_2'
+    'click @outliner_placement:Mio_2', 'wait 300'
+    'key Delete', 'wait 1000'                         # out of the scene, still in the cast
+    'absent @outliner_placement:Mio_2'
+    'expect @outliner_placement:Mio'
+    'expect @outliner:Mio'
+    'click @outliner_scene:Scene_1', 'wait 400'
+    'click @field:scene_name', 'wait 200'
+    'key A ctrl', 'type Harbour at night', 'key Enter', 'wait 1000'
+    'expect @outliner_scene:Harbour_at_night'
+    "shot $work\scene_form.jpg"
+    'key Z ctrl', 'wait 1000'
+    'expect @outliner_scene:Scene_1'
+    'click @outliner_scene:Cast_lineup', 'wait 600'   # back to the lineup: it only scales
+    'click @outliner:Mio', 'wait 400'
+    'absent @button:viewport_move'
     'click @dock:Asset', 'wait 400'
     'click @outliner:Lamp', 'wait 600'
     'expect @button:asset_show_all'                   # Shot 2 has a Character node for it
@@ -146,6 +183,13 @@ try {
     if (-not $m -or $m.path -ne 'cast/mio.glb' -or $m.up -ne 'z') { $failed = "Mio's model is not cast/mio.glb, z-up: $($m | ConvertTo-Json -Compress)" }
     elseif (-not $m.scale -or [double]$m.scale -le 1.05) { $failed = "the scale handle did not make Mio bigger: $($m | ConvertTo-Json -Compress)" }
     elseif ($l) { $failed = "the lamp's model was not taken away: $($l | ConvertTo-Json -Compress)" }
+    else {
+      $scene = (Invoke-Attome $run --json call scene.get (Write-Params 'get_scene' @{ project = $proj; scene = 'Scene 1' }) | ConvertFrom-Json).result
+      $pl = @($scene.placements)
+      if ($pl.Count -ne 1) { $failed = "Scene 1 should hold one placement of Mio: $($scene | ConvertTo-Json -Compress -Depth 5)" }
+      elseif ([double]$pl[0].position[0] -le 0.05 -or [double]$pl[0].position[1] -ne 0) { $failed = "the Move arrow did not move Mio along +x on the ground: $($pl[0] | ConvertTo-Json -Compress)" }
+      elseif ([math]::Abs([double]$pl[0].turn) -lt 1) { $failed = "the Turn ring did not turn Mio: $($pl[0] | ConvertTo-Json -Compress)" }
+    }
   }
   Stop-Daemon $run
 } finally { Remove-Item Env:\ATTOME_MOCK_ENGINE, Env:\ATTOME_EDITOR_PICK_CAST_MODEL -ErrorAction SilentlyContinue }

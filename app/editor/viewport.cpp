@@ -82,15 +82,21 @@ struct SceneView::Model {
 struct SceneView::Placed {
   std::string id;
   uint64_t key = 0;
-  Mat4 turn;              // the file's axes to y up
-  Vec3 base;              // the bottom middle of the model, turned but not scaled
-  Vec3 anchor;            // where that point stands
-  std::array<Vec3, 2> box; // turned, unscaled
+  Mat4 upright;            // the file's axes to y up
+  Vec3 base;               // the bottom middle of the model, upright but not scaled
+  Vec3 anchor;             // where that point stands
+  float turn = 0.0f;       // radians around up
+  std::array<Vec3, 2> box; // upright, unscaled
   float scale = 1.0f;
+  bool pickable = true;
   std::array<float, 4> colour{};
 
-  Mat4 model(float s) const { return atm::gpu::translation(anchor) * atm::gpu::scaling({s, s, s}) * atm::gpu::translation({-base.x, -base.y, -base.z}) * turn; }
-  std::array<Vec3, 2> world(float s) const { return transformed_bounds(atm::gpu::translation(anchor) * atm::gpu::scaling({s, s, s}) * atm::gpu::translation({-base.x, -base.y, -base.z}), box); }
+  // Where it stands, turned and sized: the handle's matrix.
+  static Mat4 frame_of(Vec3 at, float turn, float s) { return atm::gpu::translation(at) * atm::gpu::rotation_y(turn) * atm::gpu::scaling({s, s, s}); }
+  Mat4 model(Vec3 at, float turn_now, float s) const { return frame_of(at, turn_now, s) * atm::gpu::translation({-base.x, -base.y, -base.z}) * upright; }
+  std::array<Vec3, 2> world(Vec3 at, float turn_now, float s) const {
+    return transformed_bounds(frame_of(at, turn_now, s) * atm::gpu::translation({-base.x, -base.y, -base.z}), box);
+  }
 };
 
 SceneView::SceneView() = default;
@@ -100,7 +106,10 @@ SceneView::~SceneView() {
 }
 
 void SceneView::set_items(std::vector<SceneItem> items) {
-  const auto same = [](const SceneItem &a, const SceneItem &b) { return a.id == b.id && a.path == b.path && a.scale == b.scale && a.up_z == b.up_z; };
+  const auto same = [](const SceneItem &a, const SceneItem &b) {
+    return a.id == b.id && a.path == b.path && a.scale == b.scale && a.up_z == b.up_z && a.placed == b.placed && a.turn == b.turn &&
+           a.pickable == b.pickable && a.position[0] == b.position[0] && a.position[1] == b.position[1] && a.position[2] == b.position[2];
+  };
   if (items.size() == items_.size() && std::equal(items.begin(), items.end(), items_.begin(), same)) {
     items_ = std::move(items); // names may have changed
     return;
@@ -154,7 +163,9 @@ void SceneView::layout() {
   ++version_;
   placed_.clear();
   problems_.clear();
+  movable_ = false;
   float cursor = 0.0f;
+  bool lined = false;
   for (const SceneItem &item : items_) {
     const auto it = models_.find(item.path);
     if (it == models_.end() || !it->second)
@@ -169,20 +180,31 @@ void SceneView::layout() {
     Placed p;
     p.id = item.id;
     p.key = m.key;
-    p.turn = item.up_z ? atm::gpu::rotation_x(-kPi / 2.0f) : Mat4{};
-    p.box = transformed_bounds(p.turn, m.box);
+    p.upright = item.up_z ? atm::gpu::rotation_x(-kPi / 2.0f) : Mat4{};
+    p.box = transformed_bounds(p.upright, m.box);
     p.base = {(p.box[0].x + p.box[1].x) * 0.5f, p.box[0].y, (p.box[0].z + p.box[1].z) * 0.5f};
     p.scale = item.scale;
     p.colour = m.colour;
-    const float width = (p.box[1].x - p.box[0].x) * item.scale;
-    p.anchor = {cursor + width * 0.5f, 0.0f, 0.0f};
-    cursor += width + kGap;
+    p.pickable = item.pickable;
+    if (item.placed) {
+      p.anchor = {item.position[0], item.position[1], item.position[2]};
+      p.turn = item.turn * kPi / 180.0f;
+      movable_ = movable_ || item.pickable;
+    } else {
+      const float width = (p.box[1].x - p.box[0].x) * item.scale;
+      p.anchor = {cursor + width * 0.5f, 0.0f, -1.0e9f}; // z marks it as one of the lineup until it is centred below
+      cursor += width + kGap;
+      lined = true;
+    }
     placed_.push_back(p);
   }
   const float shift = (cursor - kGap) * 0.5f; // the lineup centred on the origin
   for (Placed &p : placed_)
-    p.anchor.x -= shift;
-  if (placed_.empty())
+    if (lined && p.anchor.z == -1.0e9f) {
+      p.anchor.x -= shift;
+      p.anchor.z = 0.0f;
+    }
+  if (placed_.empty() && !stage_)
     framed_ = false;
 }
 
@@ -191,7 +213,7 @@ int SceneView::shown() const { return int(placed_.size()); }
 float SceneView::height_of(const std::string &id) const {
   for (const Placed &p : placed_)
     if (p.id == id) {
-      const float s = scaling_ == id ? live_scale_ : p.scale;
+      const float s = scaling_ == id ? live_scale_ : p.scale; // height does not change with a turn around up
       return (p.box[1].y - p.box[0].y) * s;
     }
   return 0.0f;
@@ -202,7 +224,7 @@ void SceneView::frame(const std::string &id) {
   bool any = false;
   for (const Placed &p : placed_)
     if (id.empty() || p.id == id) {
-      const auto b = p.world(p.scale);
+      const auto b = p.world(p.anchor, p.turn, p.scale);
       lo = {std::min(lo.x, b[0].x), std::min(lo.y, b[0].y), std::min(lo.z, b[0].z)};
       hi = {std::max(hi.x, b[1].x), std::max(hi.y, b[1].y), std::max(hi.z, b[1].z)};
       any = true;
@@ -213,11 +235,11 @@ void SceneView::frame(const std::string &id) {
   target_[1] = (lo.y + hi.y) * 0.5f;
   target_[2] = (lo.z + hi.z) * 0.5f;
   const float dx = hi.x - lo.x, dy = hi.y - lo.y, dz = hi.z - lo.z;
-  const float radius = std::max(0.05f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+  const float radius = std::max(stage_ && id.empty() ? 2.5f : 0.05f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
   distance_ = radius / std::sin(kFov * 0.5f) * 1.2f; // a little room round it
 }
 
-SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::string &selected) {
+SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::string &selected, const std::function<void()> &overlay) {
   ATM_PROFILE_SCOPE("ui.viewport");
   SceneEvents events;
   ImGuiIO &io = ImGui::GetIO();
@@ -244,14 +266,30 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   if (!framed_ && !placed_.empty()) {
     frame("");
     framed_ = true;
+  } else if (!framed_ && stage_) { // an empty scene: the middle of the ground, from where a person would stand and look
+    target_[0] = 0.0f;
+    target_[1] = 0.8f;
+    target_[2] = 0.0f;
+    yaw_ = 0.5f;
+    pitch_ = 0.35f;
+    distance_ = 9.0f;
+    framed_ = true;
   }
+  if (!movable_)
+    handle_mode_ = Handle::Scale;
 
   const Placed *sel = nullptr;
   for (const Placed &p : placed_)
-    if (p.id == selected)
+    if (p.id == selected && p.pickable)
       sel = &p;
-  if (!sel)
+  if (!sel) {
     scaling_.clear();
+    moving_.clear();
+  }
+  // Where an item is drawn: as saved, or as the handle holds it.
+  const auto anchor_of = [&](const Placed &p) { return moving_ == p.id ? Vec3{live_position_[0], live_position_[1], live_position_[2]} : p.anchor; };
+  const auto turn_of = [&](const Placed &p) { return moving_ == p.id ? live_turn_ * kPi / 180.0f : p.turn; };
+  const auto scale_of = [&](const Placed &p) { return scaling_ == p.id ? live_scale_ : p.scale; };
 
   // The camera.
   const float cp = std::cos(pitch_), sp = std::sin(pitch_);
@@ -260,12 +298,17 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   const Mat4 view = atm::gpu::look_at(eye, target);
   const float aspect = size.x / size.y;
   const float near_m = std::max(0.01f, distance_ * 0.01f), far_m = std::max(200.0f, distance_ * 20.0f);
+  const Mat4 projection = atm::gpu::perspective(kFov, aspect, near_m, far_m);
+  shown_at_ = p0;
+  shown_size_ = size;
+  inverse_view_projection_ = atm::gpu::inverse(projection * view).m;
 
   // The picture, in the window's pixels; drawn again only when what it shows has changed.
   const int w = std::max(1, int(size.x * io.DisplayFramebufferScale.x + 0.5f)), h = std::max(1, int(size.y * io.DisplayFramebufferScale.y + 0.5f));
-  char key[256];
-  std::snprintf(key, sizeof key, "%d %d %.5f %.5f %.5f %.5f %.5f %.5f %s %.5f %d", w, h, target_[0], target_[1], target_[2], yaw_, pitch_, distance_,
-                selected.c_str(), scaling_.empty() ? 0.0f : live_scale_, version_);
+  char key[320];
+  std::snprintf(key, sizeof key, "%d %d %.5f %.5f %.5f %.5f %.5f %.5f %s %.5f %s %.5f %.5f %.5f %.4f %d", w, h, target_[0], target_[1], target_[2], yaw_,
+                pitch_, distance_, selected.c_str(), scaling_.empty() ? 0.0f : live_scale_, moving_.c_str(), live_position_[0], live_position_[1],
+                live_position_[2], live_turn_, version_);
   if (drawn_key_ != key || !texture_) {
     ATM_PROFILE_SCOPE("ui.viewport.render");
     if (!raster_->has_mesh(kGridMesh))
@@ -279,19 +322,18 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     items.push_back(grid);
     for (size_t i = 0; i < placed_.size(); ++i) {
       const Placed &p = placed_[i];
-      const float s = (scaling_ == p.id) ? live_scale_ : p.scale;
       atm::gpu::DrawItem d;
       d.mesh = p.key;
-      d.model = p.model(s);
-      d.id = uint32_t(i + 1);
+      d.model = p.model(anchor_of(p), turn_of(p), scale_of(p));
+      d.id = p.pickable ? uint32_t(i + 1) : 0u; // the set is picked as the ground
       d.color = p.colour;
-      if (p.id == selected)
+      if (sel == &p)
         for (int c = 0; c < 3; ++c)
           d.color[size_t(c)] = d.color[size_t(c)] * 0.65f + kAccent[size_t(c)] * 0.35f;
       items.push_back(d);
     }
     if (sel) {
-      const auto b = sel->world(scaling_ == sel->id ? live_scale_ : sel->scale);
+      const auto b = sel->world(anchor_of(*sel), turn_of(*sel), scale_of(*sel));
       if (raster_->set_mesh(kBoxMesh, box_lines(b[0], b[1]))) {
         atm::gpu::DrawItem box;
         box.mesh = kBoxMesh;
@@ -304,7 +346,7 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     rv.width = w;
     rv.height = h;
     rv.view = view;
-    rv.projection = atm::gpu::perspective(kFov, aspect, near_m, far_m);
+    rv.projection = projection;
     rv.clear = kClear;
     atm::gpu::RasterOut out;
     if (auto r = raster_->render(rv, items, out); !r) {
@@ -327,39 +369,94 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
   if (texture_)
     dl->AddImage(ImTextureID(reinterpret_cast<intptr_t>(texture_)), p0, ImVec2(p0.x + size.x, p0.y + size.y));
 
-  // The scale handle on the selected entry, at its feet (before the button below, which would otherwise take the click).
+  // The handle on the selected item, at its feet (before the button below, which would otherwise take the click). Move works
+  // along the ground's axes, Turn around up; Ctrl snaps them to 10 cm and 15 degrees.
   ImGuizmo::BeginFrame();
+  ImGuizmo::AllowAxisFlip(false); // the arrows point along +x, +y and +z, as the numbers in Properties count
   ImGuizmo::SetDrawlist(dl);
   ImGuizmo::SetOrthographic(false);
   ImGuizmo::SetRect(p0.x, p0.y, size.x, size.y);
   has_handle_ = false;
   if (sel) {
-    const float s = scaling_ == sel->id ? live_scale_ : sel->scale;
-    const Vec3 at = atm::gpu::transform_point(atm::gpu::perspective(kFov, aspect, near_m, far_m) * view, sel->anchor);
+    const Vec3 at_now = anchor_of(*sel);
+    const float turn_now = turn_of(*sel), s = scale_of(*sel);
+    const Vec3 at = atm::gpu::transform_point(projection * view, at_now);
     if (at.z > 0.0f && at.z < 1.0f) {
-      handle_ = ImVec2(p0.x + (at.x + 1.0f) * 0.5f * size.x, p0.y + (at.y + 1.0f) * 0.5f * size.y);
+      const auto to_screen = [&](Vec3 ndc) { return ImVec2(p0.x + (ndc.x + 1.0f) * 0.5f * size.x, p0.y + (ndc.y + 1.0f) * 0.5f * size.y); };
+      handle_ = to_screen(at);
       has_handle_ = true;
+      // How long ImGuizmo draws its handles: 0.1 of the picture's width (its "clip space" size) for one camera-right metre here.
+      const Mat4 vi = atm::gpu::inverse(view);
+      const Vec3 right_end = atm::gpu::transform_point(projection * view, {at_now.x + vi.at(0, 0), at_now.y + vi.at(1, 0), at_now.z + vi.at(2, 0)});
+      float dx = right_end.x - at.x, dy = right_end.y - at.y;
+      if (aspect < 1.0f)
+        dx *= aspect;
+      else
+        dy /= aspect;
+      const float factor = 0.1f / std::max(1e-6f, std::sqrt(dx * dx + dy * dy));
+      // Move: 60 % along the x arrow; Turn: on the ring (1.2 times as far out), where it crosses +x.
+      const float along = handle_mode_ == Handle::Turn ? 1.2f : 0.6f;
+      handle_arrow_ = to_screen(atm::gpu::transform_point(projection * view, {at_now.x + factor * along, at_now.y, at_now.z}));
     }
-    Mat4 handle = atm::gpu::translation(sel->anchor) * atm::gpu::scaling({s, s, s});
+    Mat4 handle = Placed::frame_of(at_now, turn_now, s);
     const Mat4 gl_projection = gl_perspective(kFov, aspect, near_m, far_m);
-    ImGuizmo::Manipulate(view.m.data(), gl_projection.m.data(), ImGuizmo::SCALE, ImGuizmo::LOCAL, handle.m.data());
+    const ImGuizmo::OPERATION op = handle_mode_ == Handle::Move ? ImGuizmo::TRANSLATE : handle_mode_ == Handle::Turn ? ImGuizmo::ROTATE_Y : ImGuizmo::SCALE;
+    const float move_snap[3] = {0.1f, 0.1f, 0.1f}, turn_snap[3] = {15.0f, 15.0f, 15.0f};
+    const float *snap = !io.KeyCtrl ? nullptr : handle_mode_ == Handle::Move ? move_snap : handle_mode_ == Handle::Turn ? turn_snap : nullptr;
+    ImGuizmo::Manipulate(view.m.data(), gl_projection.m.data(), op, handle_mode_ == Handle::Scale ? ImGuizmo::LOCAL : ImGuizmo::WORLD, handle.m.data(),
+                         nullptr, snap);
     if (ImGuizmo::IsUsing()) {
-      // The axis moved most sets the size: the model keeps its proportions.
-      float best = s, change = 0.0f;
-      for (int axis = 0; axis < 3; ++axis) {
-        const float len = std::sqrt(handle.at(0, axis) * handle.at(0, axis) + handle.at(1, axis) * handle.at(1, axis) + handle.at(2, axis) * handle.at(2, axis));
-        if (len > 0.0f && std::abs(std::log(len / s)) > change) {
-          change = std::abs(std::log(len / s));
-          best = len;
+      if (handle_mode_ == Handle::Scale) {
+        // The axis moved most sets the size: the model keeps its proportions.
+        float best = s, change = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+          const float len = std::sqrt(handle.at(0, axis) * handle.at(0, axis) + handle.at(1, axis) * handle.at(1, axis) + handle.at(2, axis) * handle.at(2, axis));
+          if (len > 0.0f && std::abs(std::log(len / s)) > change) {
+            change = std::abs(std::log(len / s));
+            best = len;
+          }
+        }
+        scaling_ = sel->id;
+        live_scale_ = std::clamp(best, 0.001f, 1000.0f);
+      } else {
+        if (moving_ != sel->id) {
+          live_position_[0] = sel->anchor.x;
+          live_position_[1] = sel->anchor.y;
+          live_position_[2] = sel->anchor.z;
+          live_turn_ = sel->turn * 180.0f / kPi;
+        }
+        moving_ = sel->id;
+        if (handle_mode_ == Handle::Move) {
+          for (int i = 0; i < 3; ++i)
+            live_position_[i] = handle.at(i, 3);
+        } else {
+          float degrees = std::atan2(handle.at(0, 2), handle.at(2, 2)) * 180.0f / kPi;
+          if (io.KeyCtrl)
+            degrees = std::round(degrees / 15.0f) * 15.0f;
+          live_turn_ = degrees;
         }
       }
-      scaling_ = sel->id;
-      live_scale_ = std::clamp(best, 0.001f, 1000.0f);
     } else if (scaling_ == sel->id) {
       events.scaled = scaling_;
       events.new_scale = live_scale_;
       scaling_.clear();
+    } else if (moving_ == sel->id) {
+      events.moved = moving_;
+      for (int i = 0; i < 3; ++i)
+        events.new_position[i] = live_position_[i];
+      events.new_turn = live_turn_;
+      moving_.clear(); // the item shows where it was until the project says where it is now: a frame at most
+      for (Placed &p : placed_)
+        if (p.id == events.moved) {
+          p.anchor = {live_position_[0], live_position_[1], live_position_[2]};
+          p.turn = live_turn_ * kPi / 180.0f;
+        }
     }
+  }
+
+  if (overlay) {
+    overlay();
+    ImGui::SetCursorScreenPos(p0);
   }
 
   // The mouse: a click picks, a drag with the left or middle button orbits, with the right button (or Shift + middle)
@@ -417,8 +514,30 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
       frame(sel ? selected : "");
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false))
       frame("");
+    if (movable_ && ImGui::IsKeyPressed(ImGuiKey_W, false))
+      handle_mode_ = Handle::Move;
+    if (movable_ && ImGui::IsKeyPressed(ImGuiKey_E, false))
+      handle_mode_ = Handle::Turn;
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+      handle_mode_ = Handle::Scale;
   }
   return events;
+}
+
+bool SceneView::ground_at(ImVec2 screen, float out[3]) const {
+  Mat4 inv;
+  inv.m = inverse_view_projection_;
+  const float x = (screen.x - shown_at_.x) / shown_size_.x * 2.0f - 1.0f, y = (screen.y - shown_at_.y) / shown_size_.y * 2.0f - 1.0f;
+  const Vec3 a = atm::gpu::transform_point(inv, {x, y, 0.0f}), b = atm::gpu::transform_point(inv, {x, y, 1.0f});
+  if (std::abs(b.y - a.y) < 1e-6f)
+    return false;
+  const float t = -a.y / (b.y - a.y);
+  if (t < 0.0f || t > 1.0f)
+    return false;
+  out[0] = a.x + (b.x - a.x) * t;
+  out[1] = 0.0f;
+  out[2] = a.z + (b.z - a.z) * t;
+  return true;
 }
 
 } // namespace atm::editor

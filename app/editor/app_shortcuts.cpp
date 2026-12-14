@@ -194,10 +194,11 @@ void App::shortcuts() {
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
       history_step(false);
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_entity_.empty() && (outliner_focused_ || viewport_focused_))
-      pending_ = [this] { world_delete_entity(); };
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && cast_editing_) { // Esc: nothing selected
+      pending_ = [this] { world_delete(); };
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && (cast_editing_ || !selected_placement_.empty())) { // Esc: nothing selected
       cast_editing_ = false;
       selected_entity_.clear();
+      selected_placement_.clear();
       clear_pick();
     }
     return;

@@ -1,6 +1,6 @@
-// The World workspace: the project's cast (characters, places, props) as an Outliner, the selected entry's pictures in the middle and its
-// Properties on the right. The middle becomes the 3D viewport later (docs/plans/world-and-3d-workspace.md). Every change is one of the
-// engine's character.* Tools, as in the Cast panel; the selection (selected_entity_) is the same as the Cast panel's.
+// The World workspace: the project's scenes and cast (characters, places, props) as an Outliner, the 3D viewport (and the selected
+// entry's pictures) in the middle and Properties on the right (docs/plans/world-and-3d-workspace.md). Every change is one of the
+// engine's character.* or scene.* Tools; the selection (selected_entity_) is the same as the Cast panel's. Scenes: app_scenes.cpp.
 #include "app_support.hpp"
 #include <algorithm>
 #include <cctype>
@@ -92,6 +92,12 @@ void App::draw_world() {
     if (pick_.kind == "cast")
       clear_pick();
   }
+  const json &scenes = object_in(doc_, "scenes");
+  if (!world_scene_.empty() && !scenes.contains(world_scene_)) // gone (an Undo)
+    world_open_scene("");
+  if (!selected_placement_.empty() &&
+      (world_scene_.empty() || !object_in(object_in(scenes, world_scene_.c_str()), "placements").contains(selected_placement_)))
+    selected_placement_.clear();
   world_dock_ = ImHashStr("attome.workspace.world.2"); // .2: the Viewport joined the layout
   ImGui::DockSpaceOverViewport(world_dock_, ImGui::GetMainViewport());
   if (!world_layout_done_)
@@ -176,6 +182,7 @@ void App::draw_outliner() {
   const json &cast = object_in(doc_, "cast");
   ImDrawList *dl = ImGui::GetWindowDrawList();
   const float row_w = ImGui::GetContentRegionAvail().x;
+  draw_outliner_scenes(dl, row_w);
   std::string menu_for; // the entry whose right-click menu was asked for this frame
   for (int k = 0; k < 3; ++k) {
     std::vector<std::pair<std::string, const json *>> rows;
@@ -247,10 +254,17 @@ void App::draw_outliner() {
         ImGui::InvisibleButton("##row", ImVec2(std::max(1.0f, row_w), rh));
         ui_mark("outliner:" + name);
         const bool hot = ImGui::IsItemHovered(), selected = id == selected_entity_;
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right))
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
           world_select(id);
+          selected_placement_.clear();
+        }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
           menu_for = id;
+        if (!world_scene_.empty() && ImGui::BeginDragDropSource()) { // into the viewport, to place it in the open scene
+          ImGui::SetDragDropPayload("ATTOME_CAST", id.data(), id.size());
+          ImGui::Text("Place %s", name.c_str());
+          ImGui::EndDragDropSource();
+        }
         if (hot)
           ImGui::SetTooltip("%s. Click to select it; right-click for more.", name.c_str());
         if (selected)
@@ -291,6 +305,11 @@ void App::draw_outliner() {
   if (ImGui::BeginPopup("##outliner_menu")) {
     const std::string id = selected_entity_;
     const std::string name = cast.contains(id) ? cast[id].value("name", id) : id;
+    if (!world_scene_.empty()) {
+      const std::string scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str()).value("name", world_scene_);
+      if (menu_item("Place in " + scene) && !id.empty())
+        pending_ = [this, id] { world_place(id, nullptr); };
+    }
     if (menu_item("Add to the library") && !id.empty())
       pending_ = [this, id, name] {
         json result;
@@ -303,8 +322,9 @@ void App::draw_outliner() {
       pending_ = [this] { world_delete_entity(); };
     ImGui::EndPopup();
   }
-  panel_hint("The people, places and things that must look and sound the same in every clip. Click one to select it; right-click for more; "
-             "Delete takes it out (Ctrl+Z brings it back). Drop a picture file on the window to add it to the one selected, or to make a new one.");
+  panel_hint("Scenes place the cast in 3D: open one, then drag a character, place or prop into the viewport. The cast is the people, places and "
+             "things that must look and sound the same in every clip. Click one to select it; right-click for more; Delete takes it out (Ctrl+Z "
+             "brings it back). Drop a picture file on the window to add it to the one selected, or to make a new one.");
   ImGui::End();
 }
 
@@ -472,31 +492,64 @@ void App::draw_viewport() {
     scene_view_ = std::make_unique<SceneView>();
 
   const json &cast = object_in(doc_, "cast");
+  const auto model_path = [&](const json &entry) {
+    const std::string rel = atm::gen::cast_model(entry);
+    const fs::path raw(std::u8string(rel.begin(), rel.end()));
+    const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
+    const std::u8string u8 = abs.u8string();
+    return std::string(u8.begin(), u8.end());
+  };
+  const auto item_of = [&](const std::string &key, const json &entry) {
+    const json &model = entry["model"];
+    SceneItem item;
+    item.id = key;
+    item.name = entry.value("name", key);
+    item.path = model_path(entry);
+    item.scale = model.value("scale", 1.0f);
+    item.up_z = model.value("up", std::string("y")) == "z";
+    return item;
+  };
   std::vector<SceneItem> items;
   int without = 0;
-  for (int k = 0; k < 3; ++k) {
-    std::vector<std::pair<std::string, const json *>> rows;
-    for (auto it = cast.begin(); it != cast.end(); ++it)
-      if (it->is_object() && kind_of(*it) == k)
-        rows.emplace_back(it.key(), &*it);
-    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return lower(a.second->value("name", a.first)) < lower(b.second->value("name", b.first)); });
-    for (const auto &[id, entry] : rows) {
-      const std::string rel = atm::gen::cast_model(*entry);
-      if (rel.empty()) {
+  const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
+  const bool in_scene = !world_scene_.empty() && !scene.empty();
+  if (in_scene) {
+    // The set, around everything and not picked; then each placement where it stands.
+    const std::string set = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string();
+    if (const json &entry = object_in(cast, set.c_str()); !set.empty() && !atm::gen::cast_model(entry).empty()) {
+      SceneItem item = item_of("set:" + set, entry);
+      item.placed = true;
+      item.pickable = false;
+      items.push_back(std::move(item));
+    }
+    for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
+      const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
+      if (atm::gen::cast_model(entry).empty()) {
         ++without;
         continue;
       }
-      const fs::path raw(std::u8string(rel.begin(), rel.end()));
-      const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
-      const std::u8string u8 = abs.u8string();
-      const json &model = (*entry)["model"];
-      SceneItem item;
-      item.id = id;
-      item.name = entry->value("name", id);
-      item.path.assign(u8.begin(), u8.end());
-      item.scale = model.value("scale", 1.0f);
-      item.up_z = model.value("up", std::string("y")) == "z";
+      SceneItem item = item_of(p.key(), entry);
+      item.placed = true;
+      const json pos = p->value("position", json::array({0.0, 0.0, 0.0}));
+      for (int i = 0; i < 3; ++i)
+        item.position[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
+      item.turn = p->value("turn", 0.0f);
       items.push_back(std::move(item));
+    }
+  } else {
+    for (int k = 0; k < 3; ++k) {
+      std::vector<std::pair<std::string, const json *>> rows;
+      for (auto it = cast.begin(); it != cast.end(); ++it)
+        if (it->is_object() && kind_of(*it) == k)
+          rows.emplace_back(it.key(), &*it);
+      std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return lower(a.second->value("name", a.first)) < lower(b.second->value("name", b.first)); });
+      for (const auto &[id, entry] : rows) {
+        if (atm::gen::cast_model(*entry).empty()) {
+          ++without;
+          continue;
+        }
+        items.push_back(item_of(id, *entry));
+      }
     }
   }
   const bool any_model = !items.empty();
@@ -504,14 +557,59 @@ void App::draw_viewport() {
 
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 avail = ImGui::GetContentRegionAvail();
-  const SceneEvents ev = scene_view_->draw(renderer_, avail, selected_entity_);
+  viewport_at_ = p0;
+  viewport_size_ = avail;
+  const std::string selected = in_scene ? selected_placement_ : selected_entity_;
+  // The handle's tools, top right, in a scene (a lineup only scales: where its entries stand is not saved).
+  const auto toolbar = [&] {
+    if (!in_scene || !scene_view_->movable())
+      return;
+    const struct {
+      const char *id, *label, *tip;
+      Handle mode;
+    } tools[] = {{"viewport_move", "Move  W", "Move the selected one (Ctrl snaps to 10 cm)", Handle::Move},
+                 {"viewport_turn", "Turn  E", "Turn it around up (Ctrl snaps to 15 degrees)", Handle::Turn},
+                 {"viewport_scale", "Scale  R", "Size its model: in every scene, as Properties' Scale", Handle::Scale}};
+    float x = p0.x + avail.x - 12.0f;
+    for (const auto &t : tools)
+      x -= text_size(t.label).x + 24.0f + 6.0f;
+    for (const auto &t : tools) {
+      ImGui::SetCursorScreenPos(ImVec2(x, p0.y + 12.0f));
+      const float w = text_size(t.label).x + 24.0f;
+      if (soft_button(t.id, t.label, ImVec2(w, 28.0f), true, scene_view_->handle() == t.mode))
+        scene_view_->set_handle(t.mode);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", t.tip);
+      x += w + 6.0f;
+    }
+  };
+  const SceneEvents ev = scene_view_->draw(renderer_, avail, selected, toolbar);
   ui_mark("viewport");
+  // A cast entry dragged from the Outliner and let go of here stands where it was let go of, on the ground.
+  if (in_scene && ImGui::BeginDragDropTargetCustom(ImRect(p0, ImVec2(p0.x + avail.x, p0.y + avail.y)), ImGui::GetID("##viewport_drop"))) {
+    if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("ATTOME_CAST")) {
+      const std::string entry(static_cast<const char *>(payload->Data), size_t(payload->DataSize));
+      float at[3] = {0.0f, 0.0f, 0.0f};
+      const bool hit = scene_view_->ground_at(ImGui::GetMousePos(), at);
+      pending_ = [this, entry, hit, x = at[0], z = at[2]] {
+        const float where[3] = {x, 0.0f, z};
+        world_place(entry, hit ? where : nullptr);
+      };
+    }
+    ImGui::EndDragDropTarget();
+  }
   // For tests: the middle of the scale handle (it scales the whole model), when it is inside the panel. Last in the
   // window, so the cursor is left where an item was.
   if (ImVec2 h; scene_view_->handle_at(h) && h.x > p0.x + 8.0f && h.y > p0.y + 8.0f && h.x < p0.x + avail.x - 8.0f && h.y < p0.y + avail.y - 8.0f) {
     ImGui::SetCursorScreenPos(ImVec2(h.x - 5.0f, h.y - 5.0f));
     ImGui::Dummy(ImVec2(10.0f, 10.0f));
     ui_mark("viewport_handle");
+  }
+  if (ImVec2 h; in_scene && scene_view_->handle_arrow_at(h) && h.x > p0.x + 8.0f && h.y > p0.y + 8.0f && h.x < p0.x + avail.x - 8.0f &&
+                h.y < p0.y + avail.y - 8.0f) {
+    ImGui::SetCursorScreenPos(ImVec2(h.x - 2.0f, h.y - 2.0f));
+    ImGui::Dummy(ImVec2(4.0f, 4.0f));
+    ui_mark("viewport_handle_arrow");
   }
   ImDrawList *dl = ImGui::GetWindowDrawList();
 
@@ -526,15 +624,17 @@ void App::draw_viewport() {
   if (!scene_view_->error().empty()) {
     y += note(ImVec2(p0.x + 14.0f, y), "3D cannot be drawn here: " + scene_view_->error(), look::blocked);
   } else if (!any_model) {
-    const char *text = cast.empty() ? "The cast is empty. Add a character, a place or a prop with + in the Outliner."
-                                    : "No entry has a 3D model yet. Select one and choose a model (.glb) in Properties: it stands here, on the ground, beside the others.";
+    const char *text = in_scene ? (without > 0 ? "What is placed here has no 3D model yet. Select it and choose a model (.glb) in Properties."
+                                               : "Nothing is placed in this scene yet. Drag a character, place or prop from the Outliner and let go of it here.")
+                       : cast.empty() ? "The cast is empty. Add a character, a place or a prop with + in the Outliner."
+                                      : "No entry has a 3D model yet. Select one and choose a model (.glb) in Properties: it stands here, on the ground, beside the others.";
     const float wrap = std::min(avail.x - 40.0f, 460.0f);
     const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, false, wrap);
     dl->AddText(nullptr, 0.0f, ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + (avail.y - ts.y) * 0.45f), hex(look::fg3), text, nullptr, wrap);
   }
   if (!selected_entity_.empty() && cast.contains(selected_entity_)) {
     const std::string name = cast[selected_entity_].value("name", selected_entity_);
-    const float tall = scene_view_->height_of(selected_entity_);
+    const float tall = scene_view_->height_of(selected);
     char line[160];
     if (tall > 0.0f)
       std::snprintf(line, sizeof line, "%s   %.2f m tall", name.c_str(), tall);
@@ -543,11 +643,15 @@ void App::draw_viewport() {
     y += note(ImVec2(p0.x + 14.0f, y), line, tall > 0.0f ? look::fg : look::fg3);
   }
   for (const auto &[id, why] : scene_view_->problems()) {
-    const std::string name = cast.contains(id) ? cast[id].value("name", id) : id;
+    std::string entry = id.rfind("set:", 0) == 0 ? id.substr(4) : id;
+    if (in_scene && id.rfind("plc_", 0) == 0)
+      entry = object_in(object_in(scene, "placements"), id.c_str()).value("entry", id);
+    const std::string name = cast.contains(entry) ? cast[entry].value("name", entry) : entry;
     y += note(ImVec2(p0.x + 14.0f, y), name + ": " + why, look::blocked);
   }
   if (any_model) {
-    std::string help = "Drag: turn   Right-drag: move   Wheel: nearer   F: frame selected   Home: frame all";
+    std::string help = in_scene ? "W move   E turn   R scale   Ctrl: snap   Drag: orbit   Right-drag: pan   Wheel: nearer   F / Home: frame"
+                                : "Drag: turn   Right-drag: move   Wheel: nearer   F: frame selected   Home: frame all";
     if (without > 0)
       help += "   (" + std::to_string(without) + (without == 1 ? " entry has" : " entries have") + " no model)";
     note(ImVec2(p0.x + 14.0f, p0.y + avail.y - text_size(help.c_str()).y - 12.0f), help, look::fg3);
@@ -558,14 +662,30 @@ void App::draw_viewport() {
       if (!selected_entity_.empty()) { // a click on the ground selects nothing, as Esc does (a new entry being written stays)
         cast_editing_ = false;
         selected_entity_.clear();
+        selected_placement_.clear();
         clear_pick();
       }
+    } else if (in_scene) {
+      world_select(object_in(object_in(scene, "placements"), ev.picked.c_str()).value("entry", std::string()));
+      selected_placement_ = ev.picked;
     } else {
       world_select(ev.picked);
     }
   }
-  if (!ev.scaled.empty() && ev.scaled == selected_entity_)
+  if (!ev.scaled.empty() && ev.scaled == selected)
     cast_set_model({{"scale", std::round(double(ev.new_scale) * 1000.0) / 1000.0}});
+  if (!ev.moved.empty() && in_scene && ev.moved == selected_placement_) {
+    const auto r = [](float v, double step) { return std::round(double(v) / step) * step; };
+    float turn = ev.new_turn;
+    while (turn > 180.0f)
+      turn -= 360.0f;
+    while (turn <= -180.0f)
+      turn += 360.0f;
+    world_scene_update({{"move", json::array({{{"placement", ev.moved},
+                                               {"position", {r(ev.new_position[0], 0.001), r(ev.new_position[1], 0.001), r(ev.new_position[2], 0.001)}},
+                                               {"turn", r(turn, 0.1)}}})}},
+                       "move");
+  }
   ImGui::End();
 }
 
@@ -577,8 +697,12 @@ void App::draw_world_properties() {
   solo_panel();
   ImGui::PopStyleVar();
   ImGui::PopStyleColor();
+  if (!world_scene_.empty() && !selected_placement_.empty())
+    draw_placement_form();
   if (cast_editing_) {
     draw_cast_inspector();
+  } else if (!world_scene_.empty()) {
+    draw_scene_form();
   } else {
     ImGui::PushFont(g_fonts.bold, 15.0f);
     ImGui::TextUnformatted("Properties");

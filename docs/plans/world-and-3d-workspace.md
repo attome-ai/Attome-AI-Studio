@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built 2026-12-14; 3b is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built 2026-12-14; 3c (the Shot workspace) is next.
 
 ## The idea
 
@@ -142,6 +142,30 @@ camera per shot for now; a camera path comes later.
   removing a placed entry by hand with project.patch is refused by G_WORLD.
 - Tests: `core/atm_api/tests/world_tests.cpp` (`[world]`): scenes, placements, order, undo; shots, default and partial
   cameras, names across scenes; the cast cascade; hand-written mistakes refused.
+
+### Step 3b: as built
+
+- Outliner (`app/editor/app_scenes.cpp`): a Scenes group above the cast: "Cast lineup" (the viewport as in 2c), then the
+  scenes in order; + makes "Scene N" and opens it. The open scene lists its placements ("Chair", "Chair 2" for an entry
+  placed twice). Right-click a scene: Add a shot, Delete the scene; a placement: Take out of the scene, Place another;
+  a cast entry, while a scene is open: Place in <scene>. A cast entry dragged from the Outliner into the viewport is
+  placed where it is let go of, on the ground; "Place in" puts it on the ground under the middle of the view.
+- Viewport (`viewport.hpp/.cpp`): items are placed (position and turn as saved) or in the lineup; the set's model is
+  drawn at the origin and is not picked. Handle modes Move (ImGuizmo translate, world axes), Turn (rotate around up),
+  Scale, chosen with W / E / R or the toolbar at the top right (a lineup only scales); Ctrl snaps to 10 cm and 15
+  degrees; axis flip is off, so the arrows point along +x, +y, +z. Letting go saves through scene.update (move: rounded
+  to mm and 0.1 degree). A scene opens on a stage-sized view (an empty one from a default view) and does not jump when
+  the first item comes; F frames the selection close, Home all with room round it.
+- Properties: a placement shows "IN <scene>" with Position (m) and Turn fields and Take out of the scene, above the
+  entry's form; the open scene with nothing selected shows its name, its set (a combo of the cast's places) and counts.
+- Delete with a placement selected takes it out of the scene (not out of the cast); Esc clears it. Scale in a scene is
+  still the entry's model scale, the same in every scene.
+- ux_world.ps1: makes a scene, drags Mio in, types x = 0 in Properties, drags the Move arrow and the Turn ring
+  (test marks viewport_handle_arrow on the arrow and on the ring, from ImGuizmo's own size rule), places Mio again and
+  deletes that placement, renames the scene and undoes it, and checks in the project: one placement, moved along +x on
+  the ground, turned.
+- Not yet: the set has no handle (it stands at the origin); placements of an entry without a model are listed but not
+  drawn; picking through the set selects nothing.
 
 ## Later (plan after Step 3 works)
 - Step 4: guides into generation: render depth/outline/pose from a shot, feed the gen workflow, takes land on the

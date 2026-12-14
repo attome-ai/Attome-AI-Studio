@@ -1,0 +1,359 @@
+// Scenes in the World workspace (atm_gen world.hpp): the Scenes group of the Outliner, placing the cast in a scene, and the
+// forms in Properties for a placement and for a scene. Every change is one of the engine's scene.* Tools, so Undo takes it
+// back; the viewport (app_world.cpp, viewport.hpp) shows the scene that is open.
+#include "app_support.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <imgui.h>
+#include "atm/base/profiler.hpp"
+#include "uidriver.hpp"
+#include "viewport.hpp"
+
+namespace atm::editor {
+
+namespace {
+
+double round_to(double v, double step) { return std::round(v / step) * step; }
+
+// A name as a UI test mark: the test script splits its words at spaces.
+std::string mark_of(std::string name) {
+  std::replace(name.begin(), name.end(), ' ', '_');
+  return name;
+}
+
+// The scenes in their order (scene_order), each with its ID.
+std::vector<std::pair<std::string, const json *>> ordered_scenes(const json &doc) {
+  std::vector<std::pair<std::string, const json *>> out;
+  const json &scenes = object_in(doc, "scenes");
+  const auto order = doc.is_object() ? doc.find("scene_order") : doc.end();
+  if (doc.is_object() && order != doc.end() && order->is_array())
+    for (const json &id : *order)
+      if (id.is_string() && scenes.contains(id.get<std::string>()) && scenes[id.get<std::string>()].is_object())
+        out.emplace_back(id.get<std::string>(), &scenes[id.get<std::string>()]);
+  return out;
+}
+
+// What a placement is called in lists: its entry's name, and a number when the entry stands in the scene more than once.
+std::vector<std::pair<std::string, std::string>> placement_names(const json &scene, const json &cast) {
+  std::vector<std::pair<std::string, std::string>> out;
+  std::map<std::string, int> seen;
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
+    if (!p->is_object())
+      continue;
+    const std::string entry = p->value("entry", std::string());
+    const std::string name = object_in(cast, entry.c_str()).value("name", entry);
+    const int n = ++seen[name];
+    out.emplace_back(p.key(), n == 1 ? name : name + " " + std::to_string(n));
+  }
+  std::stable_sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
+  return out;
+}
+
+} // namespace
+
+void App::world_open_scene(const std::string &id) {
+  if (world_scene_ == id)
+    return;
+  world_scene_ = id;
+  selected_placement_.clear();
+  if (scene_view_)
+    scene_view_->reframe(!id.empty());
+}
+
+void App::world_new_scene() {
+  const json &scenes = object_in(doc_, "scenes");
+  std::string name;
+  for (size_t n = scenes.size() + 1; name.empty(); ++n) {
+    name = "Scene " + std::to_string(n);
+    for (const auto &[id, scene] : ordered_scenes(doc_))
+      if (scene->value("name", std::string()) == name)
+        name.clear();
+  }
+  json made;
+  if (!rpc("scene.create", {{"project", project_path_}, {"name", name}}, made))
+    return;
+  refresh();
+  world_open_scene(made.value("id", std::string()));
+  selected_entity_.clear(); // Properties shows the new scene
+  cast_editing_ = false;
+  clear_pick();
+  outliner_closed_[3] = false;
+  say("Made \"" + name + "\". Drag characters, places and props from the Outliner into the viewport to place them.", false, true);
+}
+
+void App::world_scene_update(json params, const char *what) {
+  if (world_scene_.empty())
+    return;
+  params["project"] = project_path_;
+  params["scene"] = world_scene_;
+  json done;
+  if (rpc("scene.update", params, done))
+    refresh();
+  else
+    (void)what; // rpc has said why
+}
+
+void App::world_place(const std::string &entry, const float *at) {
+  if (world_scene_.empty() || entry.empty())
+    return;
+  float here[3] = {0.0f, 0.0f, 0.0f};
+  if (!at && scene_view_ && viewport_size_.x > 0.0f)
+    scene_view_->ground_at(ImVec2(viewport_at_.x + viewport_size_.x * 0.5f, viewport_at_.y + viewport_size_.y * 0.5f), here);
+  const float *p = at ? at : here;
+  json done;
+  if (!rpc("scene.update",
+           {{"project", project_path_},
+            {"scene", world_scene_},
+            {"place", json::array({{{"entry", entry}, {"position", {round_to(p[0], 0.01), 0.0, round_to(p[2], 0.01)}}, {"turn", 0.0}}})}},
+           done))
+    return;
+  refresh();
+  world_select(entry);
+  selected_placement_ = done.value("id_map", json::object()).value("$new:p0", std::string());
+}
+
+void App::world_unplace() {
+  if (world_scene_.empty() || selected_placement_.empty())
+    return;
+  const std::string gone = selected_placement_;
+  selected_placement_.clear();
+  world_scene_update({{"unplace", json::array({gone})}}, "unplace");
+}
+
+void App::world_delete() {
+  if (!world_scene_.empty() && !selected_placement_.empty()) {
+    const std::string name = object_in(object_in(doc_, "cast"), selected_entity_.c_str()).value("name", selected_entity_);
+    world_unplace();
+    say("Took \"" + name + "\" out of the scene. It is still in the cast.", false, true);
+    return;
+  }
+  world_delete_entity();
+}
+
+// The Scenes group: the cast's lineup, then each scene in order; the open one lists what stands in it.
+void App::draw_outliner_scenes(ImDrawList *dl, float row_w) {
+  const json &cast = object_in(doc_, "cast");
+  const auto scenes = ordered_scenes(doc_);
+  ImGui::PushID("scenes");
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float h = 28.0f;
+  ImGui::InvisibleButton("##group", ImVec2(std::max(1.0f, row_w - 30.0f), h));
+  ui_mark("outliner_group:Scenes");
+  if (ImGui::IsItemClicked())
+    outliner_closed_[3] = !outliner_closed_[3];
+  const bool group_hot = ImGui::IsItemHovered();
+  ImGui::SameLine(0.0f, 0.0f);
+  ImGui::InvisibleButton("##add", ImVec2(30.0f, h));
+  ui_mark("button:outliner_new_scene");
+  const bool add_hot = ImGui::IsItemHovered();
+  if (add_hot)
+    ImGui::SetTooltip("Add a scene");
+  if (ImGui::IsItemClicked())
+    pending_ = [this] { world_new_scene(); };
+  if (group_hot)
+    dl->AddRectFilled(at, ImVec2(at.x + row_w - 30.0f, at.y + h), hex(look::raised, 120), 6.0f);
+  const float cx = at.x + 10.0f, cy = at.y + h * 0.5f;
+  if (outliner_closed_[3])
+    dl->AddTriangleFilled(ImVec2(cx - 3.0f, cy - 5.0f), ImVec2(cx - 3.0f, cy + 5.0f), ImVec2(cx + 4.0f, cy), hex(look::fg3));
+  else
+    dl->AddTriangleFilled(ImVec2(cx - 5.0f, cy - 3.0f), ImVec2(cx + 5.0f, cy - 3.0f), ImVec2(cx, cy + 4.0f), hex(look::fg3));
+  ImGui::PushFont(g_fonts.bold, 13.0f);
+  const std::string title = "Scenes  " + std::to_string(scenes.size());
+  dl->AddText(ImVec2(at.x + 22.0f, cy - text_size(title.c_str()).y * 0.5f), hex(look::fg2), title.c_str());
+  ImGui::PopFont();
+  {
+    const ImVec2 a(at.x + row_w - 26.0f, at.y + 3.0f), b(a.x + 22.0f, a.y + 22.0f);
+    if (add_hot)
+      dl->AddRectFilled(a, b, hex(look::raised), 6.0f);
+    const std::string g = glyph(icon::add);
+    ImGui::PushFont(g_fonts.ui, 13.0f);
+    const ImVec2 gs = text_size(g.c_str());
+    dl->AddText(ImVec2(a.x + (22.0f - gs.x) * 0.5f, a.y + (22.0f - gs.y) * 0.5f), hex(add_hot ? look::accent : look::fg3), g.c_str());
+    ImGui::PopFont();
+  }
+
+  std::string menu_scene, menu_placement;
+  if (!outliner_closed_[3]) {
+    const auto row = [&](const std::string &key, const std::string &label, float indent, bool selected, bool dim, const std::string &mark) {
+      ImGui::PushID(key.c_str());
+      const ImVec2 p = ImGui::GetCursorScreenPos();
+      const float rh = 28.0f;
+      ImGui::InvisibleButton("##row", ImVec2(std::max(1.0f, row_w), rh));
+      ui_mark(mark);
+      const bool hot = ImGui::IsItemHovered();
+      if (selected)
+        dl->AddRectFilled(ImVec2(p.x + indent - 8.0f, p.y), ImVec2(p.x + row_w, p.y + rh), hex(look::accent, 46), 6.0f);
+      else if (hot)
+        dl->AddRectFilled(ImVec2(p.x + indent - 8.0f, p.y), ImVec2(p.x + row_w, p.y + rh), hex(look::raised, 150), 6.0f);
+      ImGui::PushFont(g_fonts.ui, 14.0f);
+      const std::string shown = ellipsize(label, row_w - indent - 8.0f);
+      dl->AddText(ImVec2(p.x + indent, p.y + rh * 0.5f - text_size(shown.c_str()).y * 0.5f), hex(selected ? look::fg : dim ? look::fg3 : look::fg2), shown.c_str());
+      ImGui::PopFont();
+      ImGui::PopID();
+      return hot;
+    };
+    if (row("lineup", "Cast lineup", 22.0f, world_scene_.empty(), true, "outliner_scene:Cast_lineup")) {
+      ImGui::SetTooltip("Every entry with a 3D model side by side, to compare sizes");
+    }
+    if (ImGui::IsItemClicked())
+      world_open_scene("");
+    for (const auto &[id, scene] : scenes) {
+      const std::string name = scene->value("name", id);
+      const bool open = id == world_scene_;
+      if (row(id, name, 22.0f, open && selected_placement_.empty() && !cast_editing_, false, "outliner_scene:" + mark_of(name)))
+        ImGui::SetTooltip("%s. Click to open it in the viewport; right-click for more.", name.c_str());
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        world_open_scene(id);
+        selected_placement_.clear();
+        selected_entity_.clear();
+        cast_editing_ = false;
+        clear_pick();
+      }
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+        menu_scene = id;
+      if (!open)
+        continue;
+      const auto placed = placement_names(*scene, cast);
+      for (const auto &[pid, label] : placed) {
+        if (row(pid, label, 40.0f, pid == selected_placement_, false, "outliner_placement:" + mark_of(label)))
+          ImGui::SetTooltip("%s in %s. Click to select it; right-click for more.", label.c_str(), name.c_str());
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+          const std::string entry = object_in(object_in(*scene, "placements"), pid.c_str()).value("entry", std::string());
+          world_select(entry);
+          selected_placement_ = pid;
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+          menu_placement = pid;
+      }
+      if (placed.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        ImGui::SameLine(40.0f);
+        ImGui::TextColored(hexv(look::fg3), "Nothing placed yet");
+      }
+    }
+  }
+  ImGui::PopID();
+  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+  if (!menu_scene.empty())
+    ImGui::OpenPopup("##scene_menu");
+  if (ImGui::BeginPopup("##scene_menu")) {
+    const std::string id = world_scene_;
+    if (menu_item("Add a shot") && !id.empty())
+      pending_ = [this, id] {
+        json made;
+        if (rpc("shot.create", {{"project", project_path_}, {"scene", id}}, made)) {
+          refresh();
+          say("Added \"" + made.value("name", std::string()) + "\". Shots are framed in the Shot workspace (coming next).", false, true);
+        }
+      };
+    if (menu_item("Delete the scene") && !id.empty())
+      pending_ = [this, id] {
+        const std::string name = object_in(object_in(doc_, "scenes"), id.c_str()).value("name", id);
+        json done;
+        if (rpc("scene.delete", {{"project", project_path_}, {"scene", id}}, done)) {
+          world_open_scene("");
+          refresh();
+          say("Took the scene \"" + name + "\" out (its shots too). Ctrl+Z brings it back.", false, true);
+        }
+      };
+    ImGui::EndPopup();
+  }
+  if (!menu_placement.empty())
+    ImGui::OpenPopup("##placement_menu");
+  if (ImGui::BeginPopup("##placement_menu")) {
+    if (menu_item("Take out of the scene", "Del"))
+      pending_ = [this] { world_unplace(); };
+    if (menu_item("Place another") && !selected_entity_.empty()) {
+      const std::string entry = selected_entity_;
+      pending_ = [this, entry] { world_place(entry, nullptr); };
+    }
+    ImGui::EndPopup();
+  }
+}
+
+// Properties of a placement: where it stands and which way it faces, typed or dragged.
+void App::draw_placement_form() {
+  const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
+  const json &placement = object_in(object_in(scene, "placements"), selected_placement_.c_str());
+  if (placement.empty())
+    return;
+  if (!place_form_active_) {
+    const json pos = placement.value("position", json::array({0.0, 0.0, 0.0}));
+    for (int i = 0; i < 3; ++i)
+      place_edit_[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
+    place_edit_[3] = placement.value("turn", 0.0f);
+  }
+  section_label(("IN " + scene.value("name", world_scene_)).c_str());
+  bool active = false;
+  ImGui::TextColored(hexv(look::fg3), "Position (m)");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::DragFloat3("##place_position", place_edit_, 0.01f, -1000.0f, 1000.0f, "%.2f");
+  ui_mark("field:place_position");
+  active = active || ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit())
+    pending_ = [this, pid = selected_placement_, x = place_edit_[0], y = place_edit_[1], z = place_edit_[2]] {
+      world_scene_update({{"move", json::array({{{"placement", pid}, {"position", {round_to(x, 0.001), round_to(y, 0.001), round_to(z, 0.001)}}}})}}, "move");
+    };
+  ImGui::TextColored(hexv(look::fg3), "Turn (degrees; 0 faces the default camera)");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::DragFloat("##place_turn", &place_edit_[3], 1.0f, -360.0f, 360.0f, "%.1f");
+  ui_mark("field:place_turn");
+  active = active || ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit())
+    pending_ = [this, pid = selected_placement_, t = place_edit_[3]] {
+      world_scene_update({{"move", json::array({{{"placement", pid}, {"turn", round_to(t, 0.1)}}})}}, "turn");
+    };
+  place_form_active_ = active;
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  if (soft_button("place_remove", "Take out of the scene", ImVec2(0.0f, 28.0f)))
+    pending_ = [this] { world_unplace(); };
+  ImGui::Dummy(ImVec2(0.0f, 10.0f));
+}
+
+// Properties of the open scene when nothing in it is selected: its name, its set, and what it holds.
+void App::draw_scene_form() {
+  const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
+  const json &cast = object_in(doc_, "cast");
+  ImGui::PushFont(g_fonts.bold, 15.0f);
+  ImGui::TextUnformatted("Scene");
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  if (!scene_name_active_)
+    std::snprintf(scene_name_buf_, sizeof scene_name_buf_, "%s", scene.value("name", std::string()).c_str());
+  ImGui::TextColored(hexv(look::fg3), "Name");
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputText("##scene_name", scene_name_buf_, sizeof scene_name_buf_);
+  ui_mark("field:scene_name");
+  scene_name_active_ = ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit() && scene_name_buf_[0])
+    pending_ = [this, name = std::string(scene_name_buf_)] { world_scene_update({{"name", name}}, "rename"); };
+
+  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::TextColored(hexv(look::fg3), "Set (a place of the cast, drawn around everything)");
+  const std::string set = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string();
+  const std::string set_name = set.empty() ? std::string("None") : object_in(cast, set.c_str()).value("name", set);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##scene_set", set_name.c_str())) {
+    if (ImGui::Selectable("None", set.empty()) && !set.empty())
+      pending_ = [this] { world_scene_update({{"set", nullptr}}, "set"); };
+    for (auto it = cast.begin(); it != cast.end(); ++it)
+      if (it->is_object() && it->value("kind", std::string()) == "location") {
+        const std::string name = it->value("name", it.key());
+        if (ImGui::Selectable(name.c_str(), it.key() == set) && it.key() != set)
+          pending_ = [this, id = it.key()] { world_scene_update({{"set", id}}, "set"); };
+      }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:scene_set");
+
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  const size_t placed = object_in(scene, "placements").size(), shots = object_in(scene, "shots").size();
+  ImGui::TextColored(hexv(look::fg2), "%zu placed, %zu %s", placed, shots, shots == 1 ? "shot" : "shots");
+  panel_hint("Where the cast stands in this scene; every shot of it shows the same blocking. Drag an entry from the Outliner into the "
+             "viewport to place it; select it and use W (move), E (turn) or R (scale), with Ctrl to snap.");
+}
+
+} // namespace atm::editor
