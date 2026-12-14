@@ -339,30 +339,191 @@ std::string Engine::Impl::shot_video_model() const {
   return fallback;
 }
 
-  // shot.generate {project, shot, scene?, prompt?, model?, image_model?, strength?, seconds?, megapixels?, seed?, run?}
-Result<json> Engine::Impl::shot_generate(const json &params) {
-  ATM_PROFILE_SCOPE("api.shot_generate");
+// The op that sets a clip's own sound level.
+json clip_gain_op(const std::string &clip, const json &node, double gain_db) {
+  const json audio = node.value("audio", json());
+  if (audio.is_object())
+    return {{"op", audio.contains("gain_db") ? "replace" : "add"}, {"path", clip + "/audio/gain_db"}, {"value", gain_db}};
+  return {{"op", node.contains("audio") ? "replace" : "add"}, {"path", clip + "/audio"}, {"value", {{"gain_db", gain_db}}}};
+}
+
+namespace {
+
+// Where each one in the frame is, in words: plain (each name with its description, for a still model) and with {Name}
+// (which a clip expands from the cast, and follows its changes); the placed cast in the frame that has pictures.
+struct ShotWords {
+  std::string plain, cast;
+  std::vector<std::string> characters;
+};
+
+ShotWords shot_words(const json &guides, const json &cast) {
+  ShotWords w;
+  for (const json &p : guides.value("placements", json::array())) {
+    if (!p.value("in_frame", false) || !p.contains("framing"))
+      continue;
+    const std::string name = p.value("name", std::string()), words = p.value("framing", std::string());
+    std::string described = name;
+    gen::cast_text(cast, name, described);
+    const std::string rest = words.substr(std::min(words.size(), name.size()));
+    w.plain += std::string(w.plain.empty() ? "" : " ") + described + rest;
+    w.cast += std::string(w.cast.empty() ? "" : " ") + "{" + name + "}" + rest;
+    const std::string id = p.value("entry", std::string());
+    if (cast.contains(id) && !gen::cast_references(cast[id]).empty() && std::find(w.characters.begin(), w.characters.end(), id) == w.characters.end())
+      w.characters.push_back(id);
+  }
+  return w;
+}
+
+json set_op(const std::string &owner_path, const json &owner, const char *key, json value) {
+  return {{"op", owner.contains(key) ? "replace" : "add"}, {"path", owner_path + "/" + key}, {"value", std::move(value)}};
+}
+
+} // namespace
+
+// The shot a call names, with copies of what the calls read (the project changes under them).
+Result<ShotWork> Engine::Impl::shot_work(const json &params, bool need_prompt) {
+  ShotWork w;
   ATM_TRY(Project *pr, project(params));
-  const std::string project_ref = to_utf8(pr->dir);
+  w.pr = pr;
+  w.project_ref = to_utf8(pr->dir);
   const std::string who = params.value("shot", std::string());
   bool ambiguous = false;
-  const gen::ShotRef ref = gen::find_shot(object_at(pr->doc.root(), "scenes"), who, params.value("scene", std::string()), &ambiguous);
+  w.ref = gen::find_shot(object_at(pr->doc.root(), "scenes"), who, params.value("scene", std::string()), &ambiguous);
   if (ambiguous)
     return fail(ErrorCode::InvalidArgument, "G_WORLD", "Several shots are named \"" + who + "\".", {}, "Give the shot's sht_ ID, or the scene it is in.");
-  if (ref.shot.empty())
+  if (w.ref.shot.empty())
     return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + who + "\" is not a shot.", {}, "See the shots with shot.list, or make one with shot.create.");
-  // Copies: the project changes under us below.
-  const json scene = object_at(pr->doc.root(), "scenes")[ref.scene];
-  const json shot = object_at(scene, "shots")[ref.shot];
-  const json cast = object_at(pr->doc.root(), "cast");
-  std::string prompt = shot.value("prompt", std::string());
+  w.scene = object_at(pr->doc.root(), "scenes")[w.ref.scene];
+  w.shot = object_at(w.scene, "shots")[w.ref.shot];
+  w.cast = object_at(pr->doc.root(), "cast");
+  w.prompt = w.shot.value("prompt", std::string());
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
       return bad_param("prompt", "must be a text: what happens in the shot");
-    prompt = params["prompt"].get<std::string>();
+    w.prompt = params["prompt"].get<std::string>();
   }
-  if (prompt.empty())
+  if (need_prompt && w.prompt.empty())
     return bad_param("prompt", "is needed: what happens in the shot (give it here, or keep it on the shot with shot.update)");
+  return w;
+}
+
+namespace {
+
+// The layout a shot is made from, with the prompt it is made with (the hash a frame and a clip keep, to tell "changed since").
+std::string layout_hash(const ShotWork &w) {
+  json shot = w.shot;
+  shot["prompt"] = w.prompt;
+  return blake3_hex(gen::shot_layout(w.scene, shot, w.cast));
+}
+
+json prompt_ops(const ShotWork &w) {
+  if (w.prompt == w.shot.value("prompt", std::string()))
+    return json::array();
+  return json::array({set_op(w.ref.shot, w.shot, "prompt", w.prompt)});
+}
+
+} // namespace
+
+Result<json> Engine::Impl::make_shot_frame(const ShotWork &w, const json &params, json &guides, json &ops) {
+  json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
+  if (params.contains("sequence"))
+    render_params["sequence"] = params["sequence"];
+  ATM_TRY(json drawn, shot_render(render_params));
+  guides = std::move(drawn);
+  const ShotWords words = shot_words(guides, w.cast);
+  const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
+                                   fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
+  json image_params = {{"prompt", w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
+  for (const char *key : {"strength", "seed"})
+    if (params.contains(key))
+      image_params[key] = params[key];
+  if (params.contains("image_model"))
+    image_params["model"] = params["image_model"];
+  ATM_TRY(json made, gen_image(image_params));
+  json frame = {{"path", path}, {"seed", made.value("seed", json())}, {"layout", layout_hash(w)}, {"image_model", made.value("model", std::string())}};
+  ops.push_back(set_op(w.ref.shot, w.shot, "frame", frame));
+  return frame;
+}
+
+namespace {
+
+// A job that ends with an edit: the work on its own thread, then `edit` on the engine's thread (the document has one writer);
+// the job is done when the edit is in the project.
+void finish_job(const std::shared_ptr<Job> &job, const Error *error, json result = json()) {
+  std::lock_guard lock(job->mutex);
+  job->seconds = std::chrono::duration<double>(Clock::now() - job->started).count();
+  if (error) {
+    job->error = *error;
+    job->state.store(Job::failed);
+    return;
+  }
+  job->result = std::move(result);
+  job->units_done.store(job->units_total.load());
+  job->state.store(Job::done);
+}
+
+} // namespace
+
+  // shot.frame {project, shot, scene?, prompt?, seed?, strength?, image_model?}: the guides (at once) and one first frame (a job: a new
+  // file each time), kept on the shot with the prompt given, in one edit when the picture is made.
+Result<json> Engine::Impl::shot_frame(const json &params) {
+  ATM_PROFILE_SCOPE("api.shot_frame");
+  ATM_TRY(ShotWork w, shot_work(params, true));
+  json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
+  if (params.contains("sequence"))
+    render_params["sequence"] = params["sequence"];
+  ATM_TRY(json guides, shot_render(render_params));
+  const ShotWords words = shot_words(guides, w.cast);
+  const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
+                                   fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
+  json image_params = {{"prompt", w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
+  for (const char *key : {"strength", "seed"})
+    if (params.contains(key))
+      image_params[key] = params[key];
+  if (params.contains("image_model"))
+    image_params["model"] = params["image_model"];
+  auto job = std::make_shared<Job>();
+  job->id = new_id("job");
+  job->kind = "shot.frame";
+  job->output = path;
+  job->units_total.store(1);
+  job->detail = "Making the first frame of " + w.shot.value("name", w.ref.shot);
+  jobs[job->id] = job;
+  const std::string layout = layout_hash(w), project_ref = w.project_ref, shot_id = w.ref.shot, name = w.shot.value("name", w.ref.shot);
+  const std::string new_prompt = w.prompt != w.shot.value("prompt", std::string()) ? w.prompt : std::string();
+  job->thread = std::thread([this, job, image_params, path, layout, project_ref, shot_id, name, new_prompt, queue = finished] {
+    prof::set_thread_name("atm-shot-frame");
+    auto made = gen_image(image_params);
+    if (!made)
+      return finish_job(job, &made.error());
+    const json frame = {{"path", path}, {"seed", made->value("seed", json())}, {"layout", layout}, {"image_model", made->value("model", std::string())}};
+    Finished f;
+    f.project = project_ref;
+    f.apply = [this, job, frame, project_ref, shot_id, name, new_prompt] {
+      const auto pr = project({{"project", project_ref}});
+      const doc::NodeRef *s = pr ? (*pr)->doc.find(shot_id) : nullptr;
+      if (!s || !s->node) {
+        const Error gone = Error{ErrorCode::NotFound, "G_WORLD", "The shot was taken away while its first frame was made.", {}, {}};
+        return finish_job(job, &gone);
+      }
+      json ops = json::array({set_op(shot_id, *s->node, "frame", frame)});
+      if (!new_prompt.empty())
+        ops.push_back(set_op(shot_id, *s->node, "prompt", new_prompt));
+      const auto applied = project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Make the first frame of " + name}}}});
+      if (!applied)
+        return finish_job(job, &applied.error());
+      finish_job(job, nullptr, {{"shot", shot_id}, {"frame", frame}});
+    };
+    std::lock_guard lock(queue->mutex);
+    queue->items.push_back(std::move(f));
+  });
+  return json{{"job_id", job->id}, {"shot", w.ref.shot}, {"path", path}, {"framing", guides.value("framing", std::string())}, {"guides", guides}};
+}
+
+  // shot.generate {project, shot, scene?, prompt?, model?, image_model?, strength?, seconds?, megapixels?, seed?, new_frame?, run?}
+Result<json> Engine::Impl::shot_generate(const json &params) {
+  ATM_PROFILE_SCOPE("api.shot_generate");
+  ATM_TRY(ShotWork w, shot_work(params, true));
   std::string model = params.value("model", std::string());
   if (model.empty())
     model = shot_video_model();
@@ -372,85 +533,162 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const gen::ModelDecl *decl = gen::find_model(model);
   if (!decl || !decl->takes("start_image"))
     return bad_param("model", "must be a video model that starts from a picture (gen.models: accepts start_image)");
+  const std::string name = w.shot.value("name", w.ref.shot);
+  const std::string sound = w.shot.value("sound", json("none")).is_string() ? w.shot.value("sound", std::string("none")) : "none";
 
-  // 1. The guides, from the shot's camera.
-  json render_params = {{"project", project_ref}, {"shot", ref.shot}, {"scene", ref.scene}};
-  if (params.contains("sequence"))
-    render_params["sequence"] = params["sequence"];
-  ATM_TRY(json guides, shot_render(render_params));
-
-  // 2. The first frame: the colour guide drawn again as a picture, with the words of the shot, where each one is and how
-  // they look. In the clip's prompt the names are {Name}, which the clip expands from the cast (and follows its changes).
-  std::string where_plain, where_cast;
-  std::vector<std::string> characters;
-  for (const json &p : guides["placements"]) {
-    if (!p.value("in_frame", false) || !p.contains("framing"))
-      continue;
-    const std::string name = p.value("name", std::string()), words = p.value("framing", std::string());
-    std::string described = name;
-    gen::cast_text(cast, name, described);
-    const std::string rest = words.substr(std::min(words.size(), name.size()));
-    where_plain += std::string(where_plain.empty() ? "" : " ") + described + rest;
-    where_cast += std::string(where_cast.empty() ? "" : " ") + "{" + name + "}" + rest;
-    const std::string id = p.value("entry", std::string());
-    if (cast.contains(id) && !gen::cast_references(cast[id]).empty() && std::find(characters.begin(), characters.end(), id) == characters.end())
-      characters.push_back(id);
+  // 1. The first frame: the shot's own when it was made from this layout and these words (shot.frame), else a new one.
+  const std::string layout = layout_hash(w);
+  const json kept = w.shot.value("frame", json());
+  std::error_code ec;
+  const bool reuse = kept.is_object() && kept.value("layout", std::string()) == layout && !params.value("new_frame", false) &&
+                     !params.contains("strength") && !params.contains("image_model") &&
+                     fs::exists(to_path(kept.value("path", std::string())), ec);
+  json guides, ops = prompt_ops(w), frame;
+  if (reuse) {
+    json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
+    if (params.contains("sequence"))
+      render_params["sequence"] = params["sequence"];
+    ATM_TRY(json drawn, shot_render(render_params)); // the words of where each one is (the pictures are drawn again: milliseconds)
+    guides = std::move(drawn);
+    frame = kept;
+  } else {
+    ATM_TRY(json made, make_shot_frame(w, params, guides, ops));
+    frame = std::move(made);
   }
-  const std::string frame = to_utf8(pr->dir / ".attome" / "frames" / fs::path(std::u8string(ref.shot.begin(), ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-  json image_params = {{"prompt", prompt + (where_plain.empty() ? "" : "\n\n" + where_plain)}, {"start_image", guides["colour"]}, {"output", frame}};
-  for (const char *key : {"strength", "seed"})
-    if (params.contains(key))
-      image_params[key] = params[key];
-  if (params.contains("image_model"))
-    image_params["model"] = params["image_model"];
-  ATM_TRY(json first, gen_image(image_params));
+  const ShotWords words = shot_words(guides, w.cast);
+  const std::string first = frame.value("path", std::string());
 
-  // 3. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
-  const std::string clip_prompt = prompt + (where_cast.empty() ? "" : "\n\n" + where_cast);
-  const json link = {{"id", ref.shot}, {"layout", blake3_hex(gen::shot_layout(scene, shot, cast))}};
-  std::string clip = shot.value("clip", json()).is_string() ? shot["clip"].get<std::string>() : std::string();
-  const doc::NodeRef *existing = clip.empty() ? nullptr : pr->doc.find(clip);
+  // 2. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
+  const std::string clip_prompt = w.prompt + (words.cast.empty() ? "" : "\n\n" + words.cast);
+  const json link = {{"id", w.ref.shot}, {"layout", layout}};
+  std::string clip = w.shot.value("clip", json()).is_string() ? w.shot["clip"].get<std::string>() : std::string();
+  const doc::NodeRef *existing = clip.empty() ? nullptr : w.pr->doc.find(clip);
   if (existing && existing->node->value("media_ref", json::object()).value("type", std::string()) != "workflow")
     existing = nullptr;
-  json answer = {{"shot", ref.shot}, {"first_frame", frame}, {"framing", guides.value("framing", std::string())}, {"model", model},
-                 {"image_model", first.value("model", std::string())}, {"guides", guides}};
+  json answer = {{"shot", w.ref.shot}, {"first_frame", first}, {"frame_reused", reuse}, {"framing", guides.value("framing", std::string())},
+                 {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides}};
   if (!existing) {
-    json create = {{"project", project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", frame}, {"name", shot.value("name", ref.shot)},
-                   {"shot_link", link}, {"label", "Generate the shot " + shot.value("name", ref.shot)}};
+    json create = {{"project", w.project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", first}, {"name", name},
+                   {"shot_link", link}, {"label", "Generate the shot " + name}, {"with_audio", sound == "model"}};
     for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings"})
       if (params.contains(key))
         create[key] = params[key];
-    if (!characters.empty() && decl->takes("references"))
-      create["characters"] = characters;
-    json ops = json::array({{{"op", shot.contains("clip") ? "replace" : "add"}, {"path", ref.shot + "/clip"}, {"value", "$new:clip"}}});
-    if (params.contains("prompt") && prompt != shot.value("prompt", std::string()))
-      ops.push_back({{"op", shot.contains("prompt") ? "replace" : "add"}, {"path", ref.shot + "/prompt"}, {"value", prompt}});
+    if (!words.characters.empty() && decl->takes("references"))
+      create["characters"] = words.characters;
+    ops.push_back({{"op", w.shot.contains("clip") ? "replace" : "add"}, {"path", w.ref.shot + "/clip"}, {"value", "$new:clip"}});
     create["extra_ops"] = std::move(ops);
     ATM_TRY(json made, gen_create_clip(create));
     clip = made.value("clip", std::string());
     answer["made"] = made;
   } else {
-    const json media = existing->node->value("media_ref", json::object());
+    const json &node = *existing->node;
+    const json media = node.value("media_ref", json::object());
     const json inputs = media.value("inputs", json::object());
-    json ops = json::array({{{"op", inputs.contains("start_image") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/start_image"}, {"value", frame}},
-                            {{"op", inputs.contains("prompt") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/prompt"}, {"value", clip_prompt}},
-                            {{"op", media.contains("shot") ? "replace" : "add"}, {"path", clip + "/media_ref/shot"}, {"value", link}}});
+    ops.push_back({{"op", inputs.contains("start_image") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/start_image"}, {"value", first}});
+    ops.push_back({{"op", inputs.contains("prompt") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/prompt"}, {"value", clip_prompt}});
+    ops.push_back({{"op", media.contains("shot") ? "replace" : "add"}, {"path", clip + "/media_ref/shot"}, {"value", link}});
+    ops.push_back(clip_gain_op(clip, node, sound == "model" ? 0.0 : -96.0));
     if (params.contains("seed") && inputs.contains("seed"))
       ops.push_back({{"op", "replace"}, {"path", clip + "/media_ref/inputs/seed"}, {"value", params["seed"]}});
-    if (params.contains("prompt") && prompt != shot.value("prompt", std::string()))
-      ops.push_back({{"op", shot.contains("prompt") ? "replace" : "add"}, {"path", ref.shot + "/prompt"}, {"value", prompt}});
-    ATM_CHECK(project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Generate the shot " + shot.value("name", ref.shot) + " again"}}}}));
+    ATM_CHECK(project_patch({{"project", w.project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Generate the shot " + name + " again"}}}}));
   }
   answer["clip"] = clip;
 
-  // 4. Made: a job (jobs.get follows it); the finished clip gets a Take and selects it, the earlier ones stay.
+  // 3. Made: a job (jobs.get follows it); the finished clip gets a Take and selects it, the earlier ones stay.
   if (params.value("run", true)) {
-    ATM_TRY(json job, gen_run({{"project", project_ref}, {"scope", "selected"}, {"clips", json::array({clip})}}));
+    ATM_TRY(json job, gen_run({{"project", w.project_ref}, {"scope", "selected"}, {"clips", json::array({clip})}}));
     if (job.contains("job_id")) // as every Tool that starts a job answers (attome call waits for it)
       answer["job_id"] = job["job_id"];
     answer["job"] = job;
   }
   return answer;
+}
+
+  // shot.sound {project, shot, scene?, prompt?, seed?, size?}: the sound of what happens in the shot's Take (sfx.from_video, no voices; a
+  // job of about a minute), then under its clip on an audio track at the level of a place's air; it replaces the shot's earlier made
+  // sound on the timeline (its file stays in the media). The shot's sound becomes "made". One undo.
+Result<json> Engine::Impl::shot_sound(const json &params) {
+  ATM_PROFILE_SCOPE("api.shot_sound");
+  ATM_TRY(ShotWork w, shot_work(params, false));
+  const std::string name = w.shot.value("name", w.ref.shot);
+  const std::string clip = w.shot.value("clip", json()).is_string() ? w.shot["clip"].get<std::string>() : std::string();
+  const doc::NodeRef *c = clip.empty() ? nullptr : w.pr->doc.find(clip);
+  const json media = c && c->node ? c->node->value("media_ref", json::object()) : json::object();
+  const std::string selected = media.value("selected", std::string());
+  const json takes = media.value("takes", json::object());
+  const json outputs = takes.is_object() && takes.contains(selected) ? takes[selected].value("outputs", json::object()) : json::object();
+  const std::string relative = outputs.contains("video") && outputs["video"].is_object() ? outputs["video"].value("path", std::string()) : std::string();
+  if (relative.empty())
+    return fail(ErrorCode::InvalidArgument, "G_NOT_MADE", "The shot \"" + name + "\" has no video yet, so there is nothing to hear.", {},
+                "Make it first with shot.generate.");
+  if (!model_installed("hunyuan-foley.xxl") && !model_installed("hunyuan-foley.xl"))
+    return fail(ErrorCode::ModelMissing, "E_MODEL_FILE", "The sound effects model (HunyuanVideo-Foley) is not on this computer.", {},
+                "models.fetch {id: \"hunyuan-foley.xl\"} (10.6 GB) or \"hunyuan-foley.xxl\" (15.0 GB); ask the user first.");
+  fs::path video = to_path(relative);
+  if (video.is_relative())
+    video = w.pr->dir / video;
+  const std::string output = to_utf8(w.pr->dir / ".attome" / "sfx" / ("shot_" + w.ref.shot + "_" + new_id("f").substr(2, 8) + ".wav"));
+  json sfx = {{"path", to_utf8(video)}, {"output", output}};
+  if (!w.prompt.empty())
+    sfx["prompt"] = w.prompt;
+  for (const char *key : {"seed", "size", "steps"})
+    if (params.contains(key))
+      sfx[key] = params[key];
+  auto job = std::make_shared<Job>();
+  job->id = new_id("job");
+  job->kind = "shot.sound";
+  job->output = output;
+  job->units_total.store(1);
+  job->detail = "Making the sound of " + name;
+  jobs[job->id] = job;
+  const std::string record_in = c->node->value("timing", json::object()).value("record_in", std::string("0"));
+  const std::string project_ref = w.project_ref, shot_id = w.ref.shot, sequence = params.value("sequence", std::string());
+  job->thread = std::thread([this, job, sfx, output, record_in, project_ref, shot_id, clip, name, sequence, queue = finished] {
+    prof::set_thread_name("atm-shot-sound");
+    auto made = sfx_from_video(sfx);
+    if (!made)
+      return finish_job(job, &made.error());
+    const double lufs = made->value("lufs", -30.0);
+    Finished f;
+    f.project = project_ref;
+    f.apply = [this, job, output, lufs, record_in, project_ref, shot_id, clip, name, sequence] {
+      const auto fail_with = [&](const Error &e) { finish_job(job, &e); };
+      auto added = media_import({{"project", project_ref}, {"paths", json::array({output})}});
+      if (!added)
+        return fail_with(added.error());
+      const std::string asset = (*added).value("assets", json::array()).empty() ? std::string() : (*added)["assets"][0].value("id", std::string());
+      constexpr double kPlaceLufs = -30.0; // the air of a place under a shot without lines (the skill film: audio.match lufs -30)
+      const double gain = std::round(std::clamp(kPlaceLufs - lufs, -40.0, 24.0) * 10.0) / 10.0;
+      const std::string task = "shot_sound_" + new_id("t");
+      const auto pr = project({{"project", project_ref}});
+      const doc::NodeRef *s = pr ? (*pr)->doc.find(shot_id) : nullptr;
+      if (!s || !s->node || asset.empty())
+        return fail_with(Error{ErrorCode::NotFound, "G_WORLD", "The shot was taken away while its sound was made.", {}, {}});
+      json edits = json::array();
+      const json shot_now = *s->node;
+      const std::string old = shot_now.value("sound_clip", json()).is_string() ? shot_now["sound_clip"].get<std::string>() : std::string();
+      if (!old.empty() && (*pr)->doc.find(old))
+        edits.push_back({{"op", "delete"}, {"clip", old}});
+      edits.push_back({{"op", "add_clip"}, {"id", "$new:sound"}, {"asset", asset}, {"at", record_in}, {"gain_db", gain}, {"name", name + " sound"}});
+      json edit = {{"project", project_ref}, {"ops", std::move(edits)}, {"label", "Make the sound of " + name}, {"task_id", task}};
+      if (!sequence.empty())
+        edit["sequence"] = sequence;
+      auto placed = timeline_edit(edit);
+      if (!placed)
+        return fail_with(placed.error());
+      const std::string sound_clip = (*placed).value("id_map", json::object()).value("$new:sound", std::string());
+      json ops = json::array({set_op(shot_id, shot_now, "sound_clip", sound_clip), set_op(shot_id, shot_now, "sound", "made")});
+      if (const doc::NodeRef *cn = (*pr)->doc.find(clip); cn && cn->node)
+        ops.push_back(clip_gain_op(clip, *cn->node, -96.0)); // the model's own sound stays out
+      auto applied = project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Make the sound of " + name}}}, {"task_id", task}});
+      if (!applied)
+        return fail_with(applied.error());
+      finish_job(job, nullptr, {{"shot", shot_id}, {"clip", clip}, {"sound_clip", sound_clip}, {"path", output}, {"asset_id", asset}, {"gain_db", gain}, {"lufs", lufs}});
+    };
+    std::lock_guard lock(queue->mutex);
+    queue->items.push_back(std::move(f));
+  });
+  return json{{"job_id", job->id}, {"shot", w.ref.shot}, {"clip", clip}, {"path", output}};
 }
 
 } // namespace atm::api

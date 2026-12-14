@@ -64,6 +64,9 @@ Result<json> Engine::Impl::gen_check_take(const json &params) {
   const json media = ref && ref->node ? ref->node->value("media_ref", json::object()) : json::object();
   if (media.value("type", std::string()) != "workflow")
     return fail(ErrorCode::NotFound, "G_CLIP", "\"" + *clip + "\" is not a generative clip of this project.", {}, "Pass the clip ID gen.create_clip returned.");
+  // Its own sound muted in the mix (gen.create_clip mutes a model's guessed sound on a shot without lines): words in it are not heard.
+  const json clip_audio = ref->node->value("audio", json::object());
+  const bool muted = clip_audio.is_object() && clip_audio.value("gain_db", 0.0) <= -60.0;
   const std::string selected = media.value("selected", std::string());
   const json takes = media.value("takes", json::object());
   const json outputs = takes.contains(selected) ? takes[selected].value("outputs", json::object()) : json::object();
@@ -110,7 +113,7 @@ Result<json> Engine::Impl::gen_check_take(const json &params) {
     want_text += (want_text.empty() ? "" : " ") + l;
   const std::vector<std::string> want = plain_words(want_text);
 
-  json problems = json::array();
+  json problems = json::array(), notes = json::array();
   const auto problem = [&](const char *check, std::string message, const char *hint) {
     problems.push_back({{"check", check}, {"message", std::move(message)}, {"hint", hint}});
   };
@@ -211,7 +214,11 @@ Result<json> Engine::Impl::gen_check_take(const json &params) {
           size_t real = 0; // a stray syllable is not speech
           for (const std::string &w : heard)
             real += w.size() > 1 ? 1 : 0;
-          if (real >= 2)
+          if (real >= 2 && muted)
+            notes.push_back({{"check", "silent"},
+                             {"message", "Words are heard in the model's sound, which is muted in the mix: \"" + heard_text + "\"."},
+                             {"hint", "They do not reach the film. Look whether a mouth moves in the picture; if one does, make another take."}});
+          else if (real >= 2)
             problem("silent", "Nobody has a line in this shot, but words are heard: \"" + heard_text + "\".",
                     "Make another take with \"their mouths are closed, nobody speaks, no voice is heard\" in the action, or use the sound of an empty shot of the place.");
         } else {
@@ -230,6 +237,8 @@ Result<json> Engine::Impl::gen_check_take(const json &params) {
   }
   out["ok"] = problems.empty();
   out["problems"] = std::move(problems);
+  if (!notes.empty())
+    out["notes"] = std::move(notes);
   return out;
 }
 

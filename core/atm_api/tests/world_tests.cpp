@@ -365,7 +365,7 @@ TEST_CASE("world: shot.render says in words where each person is in the frame an
   CHECK(close["framing"].get<std::string>().find("in profile") != std::string::npos);
 }
 
-TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked to the shot, and again as another Take", "[world][gpu][gen]") {
+TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked to the shot, and again as another Take; shot.frame and the shot's sound", "[world][gpu][gen]") {
   _putenv_s("ATTOME_MOCK_ENGINE", "1"); // gen.image under the mock engine: the start picture as it is
   struct Unset {
     ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
@@ -422,14 +422,61 @@ TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked t
   CHECK(words.find("{Mio} is in the middle of the frame") != std::string::npos);
   CHECK(got["media_ref"]["workflow"].dump().find("attome.character") != std::string::npos); // her pictures as references
   CHECK(got["media_ref"]["takes"].size() == 1);
-  // Again: the same clip, a new first frame, another Take; the first one stays.
+  // The model's own sound is muted (a shot without lines, sound "none").
+  CHECK(shot["sound"] == "none");
+  CHECK(got["audio"]["gain_db"].get<double>() <= -60.0);
+  // Again with nothing changed: the same clip from the same first frame (the shot keeps it), another Take; the first one stays.
+  const json kept = ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["frame"];
+  CHECK(kept["path"] == (*r)["first_frame"]);
   const json again = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"seed", 99}});
   CHECK(again["clip"] == clip);
-  CHECK(again["first_frame"] != (*r)["first_frame"]);
+  CHECK(again["frame_reused"] == true);
+  CHECK(again["first_frame"] == (*r)["first_frame"]);
   CHECK(wait(again["job"])["state"] == "done");
   got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
-  CHECK(got["media_ref"]["inputs"]["start_image"] == again["first_frame"]);
   CHECK(got["media_ref"]["takes"].size() == 2);
+  // shot.frame: a first frame on its own, kept on the shot (one Undo), and the next shot.generate starts from it.
+  const json framing = ok(e, "shot.frame", {{"project", project}, {"shot", "Wide"}, {"seed", 5}});
+  CHECK(framing["framing"].get<std::string>().find("Mio") != std::string::npos);
+  const json frame_job = wait(framing);
+  REQUIRE(frame_job["state"] == "done");
+  const json framed = frame_job["result"];
+  CHECK(framed["frame"]["path"] == framing["path"]);
+  CHECK(framed["frame"]["path"] != (*r)["first_frame"]);
+  CHECK(fs::is_regular_file(u8path(framed["frame"]["path"].get<std::string>())));
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["frame"]["path"] == framed["frame"]["path"]);
+  ok(e, "project.undo", {{"project", project}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["frame"]["path"] == (*r)["first_frame"]);
+  ok(e, "project.redo", {{"project", project}});
+  json third = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"run", false}});
+  CHECK(third["frame_reused"] == true);
+  CHECK(third["first_frame"] == framed["frame"]["path"]);
+  got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["media_ref"]["inputs"]["start_image"] == framed["frame"]["path"]);
+  // A changed shot (its camera, or its words) makes a new first frame; so does new_frame.
+  ok(e, "shot.update", {{"project", project}, {"shot", "Wide"}, {"camera", {{"lens_mm", 50}}}});
+  third = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"run", false}});
+  CHECK(third["frame_reused"] == false);
+  CHECK(third["first_frame"] != framed["frame"]["path"]);
+  const json fourth = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"run", false}, {"new_frame", true}});
+  CHECK(fourth["frame_reused"] == false);
+  CHECK(fourth["first_frame"] != third["first_frame"]);
+  // The shot's sound: "model" keeps the clip's own sound at once and when made again; a wrong value is refused.
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Wide"}, {"sound", "loud"}}).rule == "E_PARAM");
+  CHECK(ok(e, "shot.update", {{"project", project}, {"shot", "Wide"}, {"sound", "model"}})["sound"] == "model");
+  got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["audio"]["gain_db"].get<double>() == 0.0);
+  CHECK(ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"run", false}})["sound"] == "model");
+  got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["audio"]["gain_db"].get<double>() == 0.0);
+  ok(e, "shot.update", {{"project", project}, {"shot", "Wide"}, {"sound", "none"}});
+  got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["audio"]["gain_db"].get<double>() <= -60.0);
+  // shot.sound needs the sound effects model; without it, it says so and changes nothing.
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Empty"}});
+  CHECK(err(e, "shot.sound", {{"project", project}, {"shot", "Empty"}}).rule == "G_NOT_MADE");
+  CHECK(err(e, "shot.sound", {{"project", project}, {"shot", "Wide"}}).rule == "E_MODEL_FILE");
+  CHECK(!ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}}).contains("sound_clip"));
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

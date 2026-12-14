@@ -418,6 +418,10 @@ void Engine::Impl::apply_finished() {
     items.swap(finished->items);
   }
   for (Finished &f : items) {
+    if (f.apply) {
+      f.apply();
+      continue;
+    }
     if (!f.transcript.is_null()) { // a transcription: kept in the project, as the one of that file (one for each file and language asked)
       const auto pr = project({{"project", f.project}});
       if (!pr)

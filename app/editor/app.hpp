@@ -721,10 +721,18 @@ private:
   void shot_camera_from_view();
   void shot_render_guides();
   void shot_generate();
+  void shot_make_frame();
+  void shot_make_sound();
+  void shot_start_job(const char *tool, json params, const std::string &what);
+  void poll_shot_job(double now);
   void draw_shot_video(const json &scene, const json &shot);
+  void draw_shot_picture(const std::string &path, const char *mark, const char *tip);
   std::string shot_model_;   // the video model the Shot panel generates with; empty: the engine's choice
   bool shot_prompt_active_ = false;
-  std::string shot_prompt_buf_;
+  char shot_prompt_text_[4096] = {};
+  std::string shot_job_, shot_job_kind_, shot_job_shot_; // a shot.frame or shot.sound job started here, and its shot
+  json shot_job_state_ = json::object();
+  double next_shot_job_poll_ = 0.0;
   void draw_shot_guides(const json &scene, const json &shot);
   std::string shot_guides_stamp(const json &scene, const json &shot) const; // what the guides were drawn from
   struct ShotGuides {

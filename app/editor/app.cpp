@@ -695,6 +695,7 @@ void App::poll(double now) {
       }
     }
   }
+  poll_shot_job(now); // a first frame or a sound made from the Shot panel
   if (!gen_job_.empty() && now >= next_gen_job_poll_) { // a generation started here: its progress, whatever is selected
     next_gen_job_poll_ = now + 0.2;
     json job;

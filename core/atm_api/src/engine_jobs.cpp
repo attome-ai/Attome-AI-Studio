@@ -40,6 +40,7 @@ Result<std::shared_ptr<Job>> Engine::Impl::job_param(const json &params) {
 Result<json> Engine::Impl::jobs_get(const json &params) {
   ATM_TRY(std::shared_ptr<Job> job, job_param(params));
   static constexpr const char *kStates[] = {"running", "done", "failed", "cancelled"};
+  apply_finished(); // what a job finished since this call began is in the project before it says "done"
   const int state = job->state.load();
   const int64_t done = job->units_done.load(), total = job->units_total.load();
   json out = {{"job", job->id},

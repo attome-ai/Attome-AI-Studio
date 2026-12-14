@@ -159,6 +159,13 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
         add(hid + "/prompt", hid, "The prompt of the shot \"" + shot + "\" must be a text.", "Write what happens in the shot.");
       if (const auto clip = h->find("clip"); clip != h->end() && !clip->is_string())
         add(hid + "/clip", hid, "The clip of the shot \"" + shot + "\" must be a clip's ID.", "shot.generate sets it; take it away to make a new clip.");
+      if (const auto sound = h->find("sound"); sound != h->end() && (!sound->is_string() || (*sound != "none" && *sound != "model" && *sound != "made")))
+        add(hid + "/sound", hid, "The sound of the shot \"" + shot + "\" must be \"none\", \"model\" or \"made\".",
+            "none: the video model's sound muted; model: kept; made: made from the picture with shot.sound.");
+      if (const auto sc = h->find("sound_clip"); sc != h->end() && !sc->is_string())
+        add(hid + "/sound_clip", hid, "The sound clip of the shot \"" + shot + "\" must be a clip's ID.", "shot.sound sets it.");
+      if (const auto frame = h->find("frame"); frame != h->end() && (!frame->is_object() || !frame->value("path", json()).is_string()))
+        add(hid + "/frame", hid, "The first frame of the shot \"" + shot + "\" must be {path, seed, layout}.", "shot.frame sets it; take it away to make a new one.");
       const auto cam = h->find("camera");
       if (cam == h->end() || !cam->is_object()) {
         add(hid + "/camera", hid, "The shot \"" + shot + "\" has no camera.", "Write {\"position\": [0, 1.6, 6], \"target\": [0, 1.2, 0], \"lens_mm\": 35}.");

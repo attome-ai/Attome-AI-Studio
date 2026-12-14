@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14.
 
 ## The idea
 
@@ -299,6 +299,67 @@ Risks and options for later:
   shot.generate answers `job_id` at the top level, so `attome call` waits for the video like every other job Tool.
   Next ideas: let shot.generate make silent shots (no sound, or the sound of the place) and show the first frame for
   approval before the video in the editor.
+- 4e. Shots without speech, and the first frame before the video (designed and approved 2026-12-14).
+  What 4d showed and what was found reading the code:
+  - A clip with no spoken line already has the model's sound muted in the mix (gen.create_clip sets audio.gain_db -96
+    unless the prompt has a <d> line or a voice). So the words heard in 4d never reach the film: they are in the
+    take's file, which gen.check_take listens to. What is left is a picture risk (a mouth that moves) and no sound at
+    all where the shot should have the sound of its place.
+  - The first frame decides what the video shows over the words (a gesture it invents lasts the whole clip), and
+    making it is cheap (3-7 s) next to the video (about 35 s at draft size, minutes at full size).
+  - e1. A shot's sound. Shots get `sound`: "none" (the default for a shot without a line: the model's sound stays
+    muted, as today), "model" (kept at 0 dB) or "made" (after the take is made, sfx.from_video makes the sound of
+    what happens in it, with its default negative "voices, speech, music, noise", and it is placed under the clip on
+    an audio track, linked to the shot like the clip). shot.create / shot.update / shot.get carry it; shot.generate
+    sets the clip's gain from it. "made" needs HunyuanVideo-Foley (installed here); when it is missing the shot says
+    so and stays "none". Lines of dialogue in a shot are not part of 4e (later: the shot's lines and voices).
+  - e2. gen.check_take on a muted clip: words heard in a clip whose own sound is muted (gain at or under -60 dB) are
+    no longer a problem but a note, "words in the model's sound, muted in the mix: look whether a mouth moves", and
+    `ok` stays true. A clip whose sound is kept keeps today's "silent" problem.
+  - e3. The first frame as a step of its own. New Tool `shot.frame {shot, prompt?, seed?, image_model?}`: draws the
+    guides and makes one first frame (a new file each time), stores it on the shot as `frame: {path, seed, layout}`
+    (layout: the hash of gen::shot_layout when it was made) in one undoable edit, and answers the path and the
+    framing. shot.generate then uses the shot's frame when its layout hash still matches, and makes one only when
+    there is none or the shot has changed since (so agents keep the one call; `new_frame: true` forces a new one).
+  - e4. The Shot panel: the Video section becomes two steps. "Make the first frame" (then "Another first frame", a
+    new seed) shows the frame large with "made from the current layout" or "the shot has changed since"; "Make the
+    video" is enabled once there is a frame and makes the take from it. The editor runs shot.frame on a background
+    thread (the editor already compiles on one with std::async), with a spinner on the button, so the window no
+    longer stops while the picture is made; the answer is applied on the main thread with refresh().
+  - e5. Tests: [world] shot.frame stores and reuses the frame, a changed layout makes a new one, new_frame forces
+    one; shot.generate with sound none / model sets the gain; gen.check_take turns "silent" into a note on a muted
+    clip (mock engine, a take with words: the existing check tests show how). "made" is tested by a lab run with
+    ComfyUI, not in the suite (it needs Foley). ux_shot.ps1: make the first frame, another, then the video; the
+    panel does not freeze (the frame arrives while the script keeps clicking).
+  - Chosen (2026-12-14): whether e1's "made" runs by itself after each take (slower: Foley takes about as long as the clip)
+    or is a button under the take ("Make its sound"). Recommended: the button first, automatic once it proves
+    reliable on a few shots.
+- 4e as built:
+  - Shots have `sound` ("none" default, "model", "made"), `frame` {path, seed, layout, image_model} and `sound_clip`;
+    shot.create / shot.update take sound (update also sets the clip's own gain: 0 for model, -96 otherwise); G_WORLD checks them.
+  - The engine runs every call on one thread, so a long call would stop the editor's 0.3 s project poll: shot.frame
+    and shot.sound are jobs. Their work runs on a job thread; their edit is applied on the engine's thread through
+    the finished queue (Finished.apply), and only then is the job done. jobs.get applies finished work before it
+    answers, so "done" means the project has it (also when attome call waits).
+  - shot.frame: guides at once, the picture as a job, then the shot's frame (and the prompt given) in one edit.
+  - shot.generate reuses the shot's frame while its layout hash matches and no new_frame, strength or image_model
+    is given (answers frame_reused); a new frame is kept on the shot in the same edit as the clip. The clip's own
+    sound follows the shot's sound.
+  - shot.sound: needs a Take and HunyuanVideo-Foley; sfx.from_video on the take's file (the shot's prompt as the
+    sounds, voices left out), then media.import, timeline.edit (the earlier made sound deleted, the new one at the
+    clip's start, gain to -30 LUFS) and the shot's sound_clip/sound, grouped by one task_id: one Undo.
+  - gen.check_take: words heard in a clip muted at -60 dB or lower are a note (`notes`), `ok` stays true.
+  - Shot panel: What happens, Sound (No sound of its own / The video model's sound / Made from the picture), Video
+    model; "1. The first frame": Make the first frame / Another first frame (a new seed), the picture, "made from
+    the shot as it is now" or "changed since"; "2. The video": Make the video (enabled once the frame is current),
+    progress, takes, Show in the timeline; with sound "made" and a take: Make its sound (again). The editor follows
+    shot.frame / shot.sound jobs (poll_shot_job) and refreshes when they end: no call waits on the picture.
+  - Tests: [world] frame kept and reused, undo, a changed camera or new_frame makes a new one, the sound choice
+    sets the clip's gain, shot.sound refuses without a take or Foley. ux_shot.ps1: sound choice, first frame,
+    another, the video from the kept frame (start_image = the shot's frame, gain 0).
+  - Lab (4d project, ComfyUI): shot.frame with Krea 2 in 8 s; shot.sound on the side shot in 25 s, no words heard
+    in it (asr.transcribe), placed at the clip's start on its own audio track at -7.3 dB (made at -22.7 LUFS).
+  - gen.check_take on the 4d takes (muted): ok, with the note.
 - A box or a rough model gives image to image little to hold: layout and camera carry, the look must come from the
   references. A real 3D model per cast entry (image to 3D, or Blender) makes it better; that is a separate step.
 - If image to image cannot keep the layout at a strength that changes the look enough, a depth ControlNet for Z-Image

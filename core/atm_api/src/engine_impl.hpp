@@ -36,6 +36,7 @@
 #include "atm/gpu/gpu.hpp"
 #include "atm/gpu/raster.hpp"
 #include "atm/gen/library.hpp"
+#include "atm/gen/world.hpp"
 #include "atm/skills/skills.hpp"
 #include "atm/gen/models.hpp"
 #include "atm/gen/plan.hpp"
@@ -132,6 +133,7 @@ struct Finished {
   std::string project, clip, name;
   json take;
   json transcript; // not null: a transcription to keep in the project (asr.transcribe), and not a Take
+  std::function<void()> apply; // set: run on the engine's thread instead (shot.frame, shot.sound: their edit, then the job is done)
 };
 
 struct FinishedQueue {
@@ -164,6 +166,16 @@ int run_process(const fs::path &exe, const std::vector<std::wstring> &args, cons
 // What of a transcript's words (file seconds) starts in [from, to), as {text, start, end} in the clip's own time: counted from `from`, divided by
 // `speed`, to the millisecond.
 json asr_words_in(const json &words, double from, double to, double speed);
+// The op that sets a clip's own sound level (audio.gain_db), adding the audio object when the clip has none.
+json clip_gain_op(const std::string &clip, const json &node, double gain_db);
+// What shot.frame, shot.generate and shot.sound share (engine_guides.cpp).
+struct ShotWork {
+  Project *pr = nullptr;
+  std::string project_ref;
+  gen::ShotRef ref;
+  json scene, shot, cast; // copies: the project changes under the call
+  std::string prompt;     // the shot's, or the one given
+};
 
 struct AsrRun {
   std::string path, clip;        // the file, and the clip the words are for (or empty)
@@ -497,7 +509,12 @@ struct Engine::Impl {
   Result<json> shot_delete(const json &params);
   Result<json> shot_render(const json &params);
   Result<json> shot_generate(const json &params);
+  Result<json> shot_frame(const json &params);
+  Result<json> shot_sound(const json &params);
   std::string shot_video_model() const;
+  Result<ShotWork> shot_work(const json &params, bool need_prompt);
+  // The guides and the first frame, kept on the shot (frame: {path, seed, layout}); the ops that keep it are added to `ops`.
+  Result<json> make_shot_frame(const ShotWork &w, const json &params, json &guides, json &ops);
   // The 3D drawing of shot.render (engine_guides.cpp): made on first use, kept with the models it has on the GPU.
   struct GuideModel {
     fs::file_time_type written;

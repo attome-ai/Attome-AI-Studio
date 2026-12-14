@@ -204,11 +204,70 @@ void App::shot_render_guides() {
       false, false);
 }
 
+// The selected shot, by copies of its ids and name (refresh() replaces doc_).
+static std::string shot_name_in(const json &doc, const std::string &scene, const std::string &shot) {
+  return object_in(object_in(object_in(object_in(doc, "scenes"), scene.c_str()), "shots"), shot.c_str()).value("name", shot);
+}
+
+// shot.frame and shot.sound are jobs: the picture or the sound is made beside the engine, the shot gets it when the job is done.
+void App::shot_start_job(const char *tool, json params, const std::string &what) {
+  json started;
+  shot_job_state_ = json::object();
+  if (!rpc(tool, params, started))
+    return;
+  if (started.value("job_id", json()).is_string()) {
+    shot_job_ = started["job_id"].get<std::string>();
+    shot_job_kind_ = tool;
+    shot_job_shot_ = selected_shot_;
+    shot_job_state_ = {{"state", "running"}, {"detail", what}};
+    next_shot_job_poll_ = 0.0;
+  }
+}
+
+void App::poll_shot_job(double now) {
+  if (shot_job_.empty() || now < next_shot_job_poll_)
+    return;
+  next_shot_job_poll_ = now + 0.25;
+  json job;
+  RpcError error;
+  if (!client_.call("jobs.get", {{"job_id", shot_job_}}, job, error)) {
+    shot_job_.clear();
+    return;
+  }
+  shot_job_state_ = std::move(job);
+  const std::string state = shot_job_state_.value("state", std::string());
+  if (state == "running")
+    return;
+  shot_job_.clear();
+  refresh(); // the shot has its frame or its sound now
+  if (state == "done" && shot_job_kind_ == "shot.frame") {
+    const std::string path = shot_job_state_.value("result", json::object()).value("frame", json::object()).value("path", std::string());
+    thumbs_.request_large(path);
+  } else if (state == "done") {
+    say("Made the sound of \"" + shot_name_in(doc_, shot_scene_, shot_job_shot_) + "\" and put it under its clip.", false, false);
+  }
+}
+
+void App::shot_make_frame() {
+  if (selected_shot_.empty())
+    return;
+  json params = {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}};
+  const json &shot = object_in(object_in(object_in(object_in(doc_, "scenes"), shot_scene_.c_str()), "shots"), selected_shot_.c_str());
+  if (shot.value("frame", json()).is_object()) // another one: a new seed
+    params["seed"] = int64_t(std::hash<std::string>{}(selected_shot_ + std::to_string(clock_)) % 2000000000);
+  shot_start_job("shot.frame", std::move(params), "Making the first frame");
+}
+
+void App::shot_make_sound() {
+  if (selected_shot_.empty())
+    return;
+  shot_start_job("shot.sound", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, "Making the sound");
+}
+
 void App::shot_generate() {
   if (selected_shot_.empty())
     return;
-  // A copy: refresh() below replaces doc_.
-  const std::string name = object_in(object_in(object_in(object_in(doc_, "scenes"), shot_scene_.c_str()), "shots"), selected_shot_.c_str()).value("name", selected_shot_);
+  const std::string name = shot_name_in(doc_, shot_scene_, selected_shot_);
   json params = {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}};
   if (!shot_model_.empty())
     params["model"] = shot_model_;
@@ -223,32 +282,70 @@ void App::shot_generate() {
     gen_job_state_ = {{"state", "running"}, {"progress", 0.0}};
     next_gen_job_poll_ = 0.0;
   }
-  const std::string path = made.value("first_frame", std::string());
-  thumbs_.request_large(path);
-  say("Made the first frame of \"" + name + "\"; its video is being made.", false, false);
+  say("The video of \"" + name + "\" is being made from its first frame.", false, false);
 }
 
-// The video of the selected shot: what happens (its prompt), the model, Generate, and the clip made from it.
+// A picture as wide as the panel, in the Sequence's shape.
+void App::draw_shot_picture(const std::string &path, const char *mark, const char *tip) {
+  thumbs_.request_large(path);
+  const float w = ImGui::GetContentRegionAvail().x, h = w * float(std::max(1, canvas_h_)) / float(std::max(1, canvas_w_));
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton(mark, ImVec2(w, h));
+  ui_mark(mark);
+  if (const auto tex = thumb_tex_.find(Thumbs::large_key(path)); tex != thumb_tex_.end() && tex->second)
+    draw_texture(ImGui::GetWindowDrawList(), tex->second, at, ImVec2(at.x + w, at.y + h), false, 4.0f);
+  else
+    ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h), hex(look::raised), 4.0f);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", tip);
+}
+
+// The video of the selected shot in two steps: what happens (its prompt) and its sound, then 1. the first frame (made again until
+// it is right), 2. the video that starts on it; the clip made from it, and its made sound.
 void App::draw_shot_video(const json &scene, const json &shot) {
   ImGui::PushFont(g_fonts.bold, 13.0f);
   ImGui::TextUnformatted("Video");
   ImGui::PopFont();
   ImGui::TextColored(hexv(look::fg3), "What happens in the shot");
   if (!shot_prompt_active_)
-    shot_prompt_buf_ = shot.value("prompt", std::string());
-  shot_prompt_buf_.reserve(4096);
-  char buf[4096];
-  std::snprintf(buf, sizeof buf, "%s", shot_prompt_buf_.c_str());
-  ImGui::InputTextMultiline("##shot_prompt", buf, sizeof buf, ImVec2(-1.0f, 84.0f), ImGuiInputTextFlags_WordWrap);
+    std::snprintf(shot_prompt_text_, sizeof shot_prompt_text_, "%s", shot.value("prompt", std::string()).c_str());
+  ImGui::InputTextMultiline("##shot_prompt", shot_prompt_text_, sizeof shot_prompt_text_, ImVec2(-1.0f, 84.0f), ImGuiInputTextFlags_WordWrap);
   ui_mark("field:shot_prompt");
   shot_prompt_active_ = ImGui::IsItemActive();
-  shot_prompt_buf_ = buf;
+  const std::string words = shot_prompt_text_;
   if (ImGui::IsItemDeactivatedAfterEdit())
-    commit_edit([this, words = shot_prompt_buf_, id = selected_shot_, sc = shot_scene_] {
+    commit_edit([this, words, id = selected_shot_, sc = shot_scene_] {
       json done;
       if (rpc("shot.update", {{"project", project_path_}, {"shot", id}, {"scene", sc}, {"prompt", words}}, done))
         refresh();
     });
+
+  // Its sound: the video model's own muted (a shot without lines), kept, or made from the picture.
+  static const char *kSounds[][3] = {{"none", "No sound of its own", "The video model's own sound is muted: it often has made-up words in a shot without lines."},
+                                     {"model", "The video model's sound", "Kept as the model made it (with any words it made up)."},
+                                     {"made", "Made from the picture", "After the video: the sound of what happens in it (HunyuanVideo-Foley), with no voices, under the clip."}};
+  const std::string sound = shot.value("sound", json("none")).is_string() ? shot.value("sound", std::string("none")) : "none";
+  ImGui::TextColored(hexv(look::fg3), "Sound");
+  ImGui::SetNextItemWidth(-1.0f);
+  const char *shown_sound = kSounds[0][1];
+  for (const auto &o : kSounds)
+    if (sound == o[0])
+      shown_sound = o[1];
+  if (ImGui::BeginCombo("##shot_sound", shown_sound)) {
+    for (const auto &o : kSounds) {
+      if (ImGui::Selectable(o[1], sound == o[0]) && sound != o[0])
+        pending_ = [this, v = std::string(o[0])] {
+          json done;
+          if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"sound", v}}, done))
+            refresh();
+        };
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", o[2]);
+      ui_mark(std::string("shot_sound:") + o[0]);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:shot_sound");
 
   // The video models that start from a picture and are ready here.
   if (!gen_models_loaded_) {
@@ -283,16 +380,51 @@ void App::draw_shot_video(const json &scene, const json &shot) {
   }
   ui_mark("field:shot_model");
 
+  // 1. The first frame.
+  const std::string layout_now = blake3_hex(atm::gen::shot_layout(scene, shot, object_in(doc_, "cast")));
+  const json frame = shot.value("frame", json());
+  const std::string frame_path = frame.is_object() ? frame.value("path", std::string()) : std::string();
+  const bool frame_current = !frame_path.empty() && frame.value("layout", std::string()) == layout_now;
+  const bool frame_running = !shot_job_.empty() && shot_job_kind_ == "shot.frame" && shot_job_shot_ == selected_shot_;
+  const bool sound_running = !shot_job_.empty() && shot_job_kind_ == "shot.sound" && shot_job_shot_ == selected_shot_;
+  const bool has_words = !words.empty();
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::TextColored(hexv(look::fg2), "1. The first frame");
+  if (soft_button("shot_make_frame", frame_path.empty() ? "Make the first frame" : "Another first frame", ImVec2(0.0f, 30.0f),
+                  has_words && shot_job_.empty(), frame_path.empty()))
+    pending_ = [this] { shot_make_frame(); };
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", has_words ? "Draw the guides and make the picture the video starts on, from the shot's camera and blocking "
+                                        "(a few seconds). Make others until it is right: the video keeps whatever it shows."
+                                      : "Write what happens in the shot first.");
+  if (frame_running) {
+    ImGui::SameLine();
+    ImGui::TextColored(hexv(look::fg3), "Making it...");
+  } else if (shot_job_kind_ == "shot.frame" && shot_job_shot_ == selected_shot_ && shot_job_state_.value("state", std::string()) == "failed") {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::blocked), "%s", shot_job_state_.value("error", json::object()).value("message", std::string("The picture could not be made.")).c_str());
+    ImGui::PopTextWrapPos();
+  }
+  if (!frame_path.empty()) {
+    draw_shot_picture(frame_path, "shot_first_frame", "The first frame the video starts on");
+    if (frame_current)
+      ImGui::TextColored(hexv(look::fg3), "Made from the shot as it is now.");
+    else
+      ImGui::TextColored(hexv(look::accent2), "The shot has changed since: make another.");
+  }
+
+  // 2. The video.
   const std::string clip_id = shot.value("clip", json()).is_string() ? shot["clip"].get<std::string>() : std::string();
   const json *clip = clip_id.empty() ? nullptr : clip_json(clip_id);
   const bool running = !gen_job_.empty();
-  const bool has_words = !shot_prompt_buf_.empty();
-  if (soft_button("shot_generate", clip ? "Generate again" : "Generate this shot", ImVec2(0.0f, 30.0f), has_words && !running, true))
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::TextColored(hexv(look::fg2), "2. The video");
+  if (soft_button("shot_make_video", clip ? "Make the video again" : "Make the video", ImVec2(0.0f, 30.0f),
+                  frame_current && !running && !frame_running, !frame_path.empty()))
     pending_ = [this] { shot_generate(); };
   if (ImGui::IsItemHovered())
-    ImGui::SetTooltip("%s", has_words ? "Draw the guides, make the first frame from them, then the video that starts on it, with the cast's pictures. "
-                                        "Again: another take of the same clip; the earlier ones stay."
-                                      : "Write what happens in the shot first.");
+    ImGui::SetTooltip("%s", frame_current ? "The video that starts on this first frame, with the cast's pictures. Again: another take of the same clip; the earlier ones stay."
+                                          : "Make the first frame first (for the shot as it is now).");
   if (running) {
     ImGui::ProgressBar(float(gen_job_state_.value("progress", 0.0)), ImVec2(-1.0f, 6.0f), "");
     ImGui::TextColored(hexv(look::fg3), "%s", gen_job_state_.value("detail", std::string("Starting")).c_str());
@@ -304,25 +436,11 @@ void App::draw_shot_video(const json &scene, const json &shot) {
   if (!clip)
     return;
   const json media = clip->value("media_ref", json::object());
-  const std::string first = media.value("inputs", json::object()).value("start_image", std::string());
-  if (!first.empty()) {
-    thumbs_.request_large(first);
-    const float w = ImGui::GetContentRegionAvail().x, h = w * float(std::max(1, canvas_h_)) / float(std::max(1, canvas_w_));
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##first_frame", ImVec2(w, h));
-    ui_mark("shot_first_frame");
-    if (const auto tex = thumb_tex_.find(Thumbs::large_key(first)); tex != thumb_tex_.end() && tex->second)
-      draw_texture(ImGui::GetWindowDrawList(), tex->second, at, ImVec2(at.x + w, at.y + h), false, 4.0f);
-    else
-      ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h), hex(look::raised), 4.0f);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The first frame the video starts on");
-  }
   const size_t takes = media.value("takes", json::object()).size();
   ImGui::TextColored(hexv(look::fg2), "%s: %zu take%s", clip->value("name", clip_id).c_str(), takes, takes == 1 ? "" : "s");
   const std::string made_from = media.value("shot", json::object()).value("layout", std::string());
-  if (!made_from.empty() && made_from != blake3_hex(atm::gen::shot_layout(scene, shot, object_in(doc_, "cast"))))
-    ImGui::TextColored(hexv(look::accent2), "The shot has changed since it was made: generate again.");
+  if (!made_from.empty() && made_from != layout_now)
+    ImGui::TextColored(hexv(look::accent2), "The shot has changed since its video was made.");
   if (soft_button("shot_show_clip", "Show in the timeline", ImVec2(0.0f, 28.0f)))
     pending_ = [this, clip_id] {
       ws_ = Workspace::Edit;
@@ -330,6 +448,26 @@ void App::draw_shot_video(const json &scene, const json &shot) {
       if (const ClipUi *c = find_clip(clip_id))
         seek(c->start);
     };
+
+  // Its made sound.
+  if (sound != "made" || takes == 0)
+    return;
+  const bool has_sound = shot.value("sound_clip", json()).is_string() && clip_json(shot["sound_clip"].get<std::string>());
+  if (soft_button("shot_make_sound", has_sound ? "Make its sound again" : "Make its sound", ImVec2(0.0f, 28.0f), shot_job_.empty()))
+    pending_ = [this] { shot_make_sound(); };
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The sound of what happens in the selected take, with no voices (HunyuanVideo-Foley in ComfyUI, about a minute), "
+                      "under the clip at the level of a place's air. Again: it replaces the one on the timeline.");
+  if (sound_running) {
+    ImGui::SameLine();
+    ImGui::TextColored(hexv(look::fg3), "Making it (about a minute)...");
+  } else if (shot_job_kind_ == "shot.sound" && shot_job_shot_ == selected_shot_ && shot_job_state_.value("state", std::string()) == "failed") {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::blocked), "%s", shot_job_state_.value("error", json::object()).value("message", std::string("The sound could not be made.")).c_str());
+    ImGui::PopTextWrapPos();
+  } else if (has_sound) {
+    ImGui::TextColored(hexv(look::fg3), "Its sound is under the clip on the timeline.");
+  }
 }
 
 // The guides of the selected shot: the button that draws them, the colour and depth pictures, who is in the frame.

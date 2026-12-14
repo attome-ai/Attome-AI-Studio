@@ -728,13 +728,16 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
     {"shot.create", "world", true,
      "Add a shot to a scene: a camera on its blocking. camera: position and target in metres (y up) and lens_mm, the focal length on a "
      "full-frame camera (35 normal, 85 portrait, 18 wide). What is not given is the default: 1.6 m high, 6 m in front (+z), looking at "
-     "1.2 m above the middle, 35 mm. Without a name it is Shot N. prompt: what happens in the shot (shot.generate uses it).",
-     R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},"name":{"type":"string"},"prompt":{"type":"string"},
+     "1.2 m above the middle, 35 mm. Without a name it is Shot N. prompt: what happens in the shot (shot.generate uses it). sound: none (default: "
+     "the video model's own sound muted, for a shot without lines), model (kept) or made (shot.sound makes it from the picture).",
+     R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","scene"]})",
      &Impl::shot_create},
-    {"shot.update", "world", true, "Change a shot: name, prompt (what happens in it), or camera (the parts given are laid over the camera it has).",
-     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},
+    {"shot.update", "world", true,
+     "Change a shot: name, prompt (what happens in it), camera (the parts given are laid over the camera it has), or sound (none, model or made; "
+     "the clip made from the shot keeps its own sound for model and mutes it otherwise).",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","shot"]})",
      &Impl::shot_update},
@@ -749,17 +752,34 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
          "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
      &Impl::shot_render},
+    {"shot.frame", "world", true,
+     "Make a shot's first frame without its video, to look at it first: draws the guides (shot.render) and makes the picture from the colour "
+     "guide with gen.image (the shot's prompt, each placed entry's description, where it is and which way it faces). Answers job_id, path "
+     "and framing at once; when the job is done (jobs.get) the shot keeps the picture as frame {path, seed, layout}, and shot.generate "
+     "starts from it while the shot is unchanged. A new file each time. prompt given: kept on the shot. seed, strength, image_model: as "
+     "gen.image. Seconds, not minutes: make several and keep the one you like.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
+         "image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},"seed":{"type":"integer"},
+         "sequence":{"type":"string"}},"required":["project","shot"]})",
+     &Impl::shot_frame},
+    {"shot.sound", "world", true,
+     "Make the sound of what happens in a shot's video (sfx.from_video: HunyuanVideo-Foley in ComfyUI, no voices; a job, about a minute "
+     "for 5 s) and put it under the shot's clip on an audio track at the level of a place's air (-30 LUFS). It replaces the shot's earlier made "
+     "sound on the timeline; the shot's sound becomes made. For shots where nobody speaks. prompt: the sounds (default: the shot's prompt).",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
+         "seed":{"type":"integer"},"size":{"type":"string","enum":["xxl","xl"]},"sequence":{"type":"string"}},"required":["project","shot"]})",
+     &Impl::shot_sound},
     {"shot.generate", "world", true,
-     "Make a shot's video from its 3D: draws the guides (shot.render), makes the first frame from the colour guide with gen.image (the "
-     "shot's prompt, each placed entry's description and where it is and which way it faces in the frame), then the clip that starts on it, "
-     "the placed cast in the frame as its characters (their pictures as references). The first time it adds the clip (named as the shot, "
-     "at the end of the picture track) and links it to the shot; again, the same clip gets the new first frame and words and is made "
-     "again: another Take, the earlier ones kept. prompt: what happens (default: the shot's; given, it is kept on the shot). model: the "
-     "video model (default: H3 Singularity when ready). image_model, strength: as gen.image. run (default true): start gen.run.",
+     "Make a shot's video from its 3D. The first frame is the shot's own (shot.frame) while the shot is unchanged, else one is made "
+     "(guides, then gen.image from the colour guide with the shot's prompt and where each one is and which way they face). Then the clip "
+     "that starts on it, the placed cast in the frame as its characters. The first time it adds the clip (named as the shot) and links "
+     "it to the shot; again, the same clip gets the frame and words and is made again: another Take, the earlier ones kept. prompt: what "
+     "happens (default: the shot's; given, kept on the shot). model: default H3 Singularity when ready. new_frame: make a new first "
+     "frame. image_model, strength: as gen.image (a new frame). The clip's own sound follows the shot's sound. run (default true): gen.run.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
-         "run":{"type":"boolean"}},"required":["project","shot"]})",
+         "new_frame":{"type":"boolean"},"run":{"type":"boolean"}},"required":["project","shot"]})",
      &Impl::shot_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "
@@ -813,8 +833,8 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "Check the selected Take of a generative clip, as the skill film asks after every gen.run: is there a cut inside the shot (cut.score above cut_limit; "
      "a cut to a copy of a reference picture measures 0.3 to 1), is what is said the script (the lines of the clip's prompt, or `lines`; heard by the speech "
      "model: match under 0.9, or added words), is someone still speaking when the clip ends (end_db above -34), does a shot told to hold its place leave it "
-     "(hold: true; drift above 0.85), and does a shot without lines have speech. Returns {ok, problems: [{check, message, hint}], cut, drift, end_db, heard, "
-     "match}. A clip that carries on from another is checked from the first frame it shows. The numbers say where to look: also look at the frames yourself "
+     "(hold: true; drift above 0.85), and does a shot without lines have speech (a note, not a problem, when the clip's own sound is muted). Returns {ok, "
+     "problems: [{check, message, hint}], notes?, cut, drift, end_db, heard, match}. A clip that carries on from another is checked from the first frame it shows. The numbers say where to look: also look at the frames yourself "
      "(is the action there, are the people and things right). A Take with problems is made again with gen.run {scope: \"selected\", clips: [id], new_take: true}.",
      R"({"type":"object","properties":{"project":{"type":"string","description":"Path of the .attome project folder, or its prj_ ID"},
        "clip":{"type":"string","description":"A generative clip that has a Take"},

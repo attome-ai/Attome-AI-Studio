@@ -5,7 +5,8 @@
 #  - the free view draws the cameras; the selected camera has a handle that moves it; "Camera from view" puts a shot's camera
 #    where the free view looks from
 #  - Draw the guides writes the shot's colour, depth and masks and shows them in the Shot panel
-#  - Generate this shot keeps the prompt, makes the first frame and a clip linked to the shot, with a take
+#  - the Video section keeps the prompt and the sound choice; "Make the first frame" makes one (a job: the panel keeps working),
+#    "Another first frame" a second; "Make the video" makes the clip linked to the shot from that frame, with a take
 #  - + beside a scene adds a shot; Delete takes the selected shot out and Ctrl+Z brings it back
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_shot.ps1
@@ -101,13 +102,18 @@ try {
     'expect @shot_guide:colour'
     'expect @shot_guide:depth'
     "shot $work\shot_guides.jpg"
-    'click @field:shot_prompt', 'wait 300'             # what happens, then Generate: the first frame and the video (mock engine)
+    'click @field:shot_prompt', 'wait 300'             # what happens, its sound, the first frame, another, then the video (mock engine)
     'type Mio waits by the water at night'
     'click @shot:Harbour_at_night/Close', 'wait 800'
     'click @field:shot_model', 'wait 400'               # the mock engine's model, not a real one this computer may have
     'click @shot_model:attome-mock', 'wait 400'
-    'click @button:shot_generate', 'wait 8000'
+    'click @field:shot_sound', 'wait 400'
+    'click @shot_sound:model', 'wait 1000'
+    'click @button:shot_make_frame', 'wait 3000'
     'expect @shot_first_frame'
+    "shot $work\shot_frame.jpg"
+    'click @button:shot_make_frame', 'wait 3000'        # another first frame
+    'click @button:shot_make_video', 'wait 8000'
     'expect @button:shot_show_clip'
     "shot $work\shot_generated.jpg"
     'click @button:shot_new:Harbour_at_night', 'wait 1200'
@@ -137,10 +143,15 @@ try {
       foreach ($f in 'colour.png', 'depth.png') { if (-not (Test-Path (Join-Path $guides $f))) { $failed = "Draw the guides wrote no $f in $guides" } }
       if (-not $failed) {
         if ($close.prompt -ne 'Mio waits by the water at night') { $failed = "the shot's prompt was not kept: '$($close.prompt)'" }
-        elseif (-not $close.clip) { $failed = "Generate this shot made no clip for Close" }
+        elseif ($close.sound -ne 'model') { $failed = "the sound choice was not kept: '$($close.sound)'" }
+        elseif (-not $close.frame -or -not (Test-Path $close.frame.path)) { $failed = "Make the first frame kept no frame on Close: $($close | ConvertTo-Json -Compress -Depth 4)" }
+        elseif (@(Get-ChildItem (Join-Path $proj '.attome\frames') -Filter "$($close.id)_*.png").Count -lt 2) { $failed = "Another first frame did not make a second picture" }
+        elseif (-not $close.clip) { $failed = "Make the video made no clip for Close" }
         else {
           $clip = (Invoke-Attome $run --json call project.get (Write-Params 'get_clip' @{ project = $proj; id = $close.clip }) | ConvertFrom-Json).result.object
           if ($clip.media_ref.shot.id -ne $close.id) { $failed = "the clip is not linked to its shot: $($clip.media_ref.shot | ConvertTo-Json -Compress)" }
+          elseif ($clip.media_ref.inputs.start_image -ne $close.frame.path) { $failed = "the video does not start on the shot's first frame: $($clip.media_ref.inputs.start_image) vs $($close.frame.path)" }
+          elseif ([double]$clip.audio.gain_db -ne 0) { $failed = "the clip does not keep the model's sound: $($clip.audio | ConvertTo-Json -Compress)" }
           else {
             $t = $clip.media_ref.takes
             $n = if ($t -is [array]) { $t.Count } elseif ($t) { @($t.PSObject.Properties).Count } else { 0 }
@@ -154,5 +165,5 @@ try {
 } finally { Remove-Item Env:\ATTOME_MOCK_ENGINE -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "FAIL: $failed" -ForegroundColor Red; exit 1 }
-Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, draws its guides, generates a shot, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
+Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, draws its guides, makes first frames and the video from one, keeps the sound choice, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
 exit 0

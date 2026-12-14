@@ -34,14 +34,20 @@ tl::unexpected<Error> no_scene(const std::string &who) {
   return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + who + "\" is not a scene of the project.", {}, "See the scenes with scene.list, or make one with scene.create.");
 }
 
-// A shot as the Tools give it: its name, camera, prompt (what happens in it) and the clip made from it.
+// A shot as the Tools give it: its name, camera, prompt (what happens in it), its sound, its first frame, the clip made from it
+// and the clip of its made sound.
 json listed_shot(const std::string &id, const json &shot) {
   json out = {{"id", id}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
-              {"prompt", shot.value("prompt", std::string())}};
-  if (shot.value("clip", json()).is_string())
-    out["clip"] = shot["clip"];
+              {"prompt", shot.value("prompt", std::string())}, {"sound", shot.value("sound", json("none")).is_string() ? shot.value("sound", std::string("none")) : "none"}};
+  for (const char *key : {"clip", "sound_clip"})
+    if (shot.value(key, json()).is_string())
+      out[key] = shot[key];
+  if (shot.value("frame", json()).is_object())
+    out["frame"] = shot["frame"];
   return out;
 }
+
+bool shot_sound_ok(const json &v) { return v.is_string() && (v == "none" || v == "model" || v == "made"); }
 
 // A scene as the Tools give it: its placements with the name and kind of what they stand for, its shots in their order.
 json listed_scene(const std::string &id, const json &scene, const json &cast) {
@@ -385,6 +391,11 @@ Result<json> Engine::Impl::shot_create(const json &params) {
       return bad_param("prompt", "must be a text: what happens in the shot");
     value["prompt"] = params["prompt"];
   }
+  if (params.contains("sound")) {
+    if (!shot_sound_ok(params["sound"]))
+      return bad_param("sound", "must be \"none\" (the video model's sound muted), \"model\" (kept) or \"made\" (made from the picture by shot.sound)");
+    value["sound"] = params["sound"];
+  }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", sid + "/shots/$new:h"},
                                                                         {"value", value}}})},
@@ -427,8 +438,17 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       return bad_param("prompt", "must be a text: what happens in the shot");
     ops.push_back(set_field(ref.shot, shot, "prompt", params["prompt"]));
   }
+  if (params.contains("sound")) {
+    if (!shot_sound_ok(params["sound"]))
+      return bad_param("sound", "must be \"none\" (the video model's sound muted), \"model\" (kept) or \"made\" (made from the picture by shot.sound)");
+    ops.push_back(set_field(ref.shot, shot, "sound", params["sound"]));
+    // The clip made from the shot hears it at once: its own sound kept for "model", muted otherwise.
+    const std::string clip = shot.value("clip", json()).is_string() ? shot["clip"].get<std::string>() : std::string();
+    if (const doc::NodeRef *c = clip.empty() ? nullptr : pr->doc.find(clip); c && c->node)
+      ops.push_back(clip_gain_op(clip, *c->node, params["sound"] == "model" ? 0.0 : -96.0));
+  }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, camera or prompt.");
+    return world_error("Nothing to change.", "Give name, camera, prompt or sound.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];
