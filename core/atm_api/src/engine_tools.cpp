@@ -606,6 +606,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "seed":{"type":"integer"},"name":{"type":"string"},
        "megapixels":{"type":"number","description":"The size it is made at, in the canvas's shape: 0.9 by default. 0.45 is a DRAFT: the same shot, less sharp, about three times faster. Work at draft size until what happens in the shots is right (skill film)."},
        "start_from":{"type":"string","description":"\"previous\" or a generative clip's ID"},"at":{"type":"string"},
+       "start_image":{"type":"string","description":"Instead of start_from: a picture file the clip starts on, such as a first frame made with gen.image"},
        "start_at":{"type":"number","description":"With start_from: start on that clip's frame at this many seconds, not on its last frame"},
        "start_crop":{"type":"array","items":{"type":"number"},"description":"With start_from: [x, y, w, h], fractions of that frame: start on this part of it, enlarged. A CLOSE-UP THAT STARTS INSIDE A WIDER SHOT of the same scene keeps its room, light and where people are (skill film). Give the part the shape of the canvas (w equal to h as fractions)."},
        "continue_from":{"type":"string","description":"\"previous\" or a generative clip's ID (MiniMax H3): carry on from that clip seamlessly. The last 22 frames and the sound under them lead into this clip; it starts where that one ends and skips its first 22 frames, so playback is one take. At most 14.08 s."},
@@ -727,13 +728,13 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
     {"shot.create", "world", true,
      "Add a shot to a scene: a camera on its blocking. camera: position and target in metres (y up) and lens_mm, the focal length on a "
      "full-frame camera (35 normal, 85 portrait, 18 wide). What is not given is the default: 1.6 m high, 6 m in front (+z), looking at "
-     "1.2 m above the middle, 35 mm. Without a name it is Shot N.",
-     R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},"name":{"type":"string"},
+     "1.2 m above the middle, 35 mm. Without a name it is Shot N. prompt: what happens in the shot (shot.generate uses it).",
+     R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},"name":{"type":"string"},"prompt":{"type":"string"},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","scene"]})",
      &Impl::shot_create},
-    {"shot.update", "world", true, "Change a shot: name, or camera (the parts given are laid over the camera it has).",
-     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},
+    {"shot.update", "world", true, "Change a shot: name, prompt (what happens in it), or camera (the parts given are laid over the camera it has).",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","shot"]})",
      &Impl::shot_update},
@@ -748,6 +749,18 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
          "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
      &Impl::shot_render},
+    {"shot.generate", "world", true,
+     "Make a shot's video from its 3D: draws the guides (shot.render), makes the first frame from the colour guide with gen.image (the "
+     "shot's prompt, each placed entry's description and where it is and which way it faces in the frame), then the clip that starts on it, "
+     "the placed cast in the frame as its characters (their pictures as references). The first time it adds the clip (named as the shot, "
+     "at the end of the picture track) and links it to the shot; again, the same clip gets the new first frame and words and is made "
+     "again: another Take, the earlier ones kept. prompt: what happens (default: the shot's; given, it is kept on the shot). model: the "
+     "video model (default: H3 Singularity when ready). image_model, strength: as gen.image. run (default true): start gen.run.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
+         "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
+         "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
+         "run":{"type":"boolean"}},"required":["project","shot"]})",
+     &Impl::shot_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "
      "The clip keeps its own; its input values are not part of the copy. name: the library's name for it (default: the workflow's).",

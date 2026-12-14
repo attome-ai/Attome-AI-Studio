@@ -6,8 +6,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 
 #include "atm/api/engine.hpp"
+#include "atm/api/gen_mock.hpp"
+#include "atm/media/media.hpp"
 #include "atm/base/id.hpp"
 #include "atm/gen/world.hpp"
 
@@ -320,4 +326,110 @@ TEST_CASE("world: shot.render draws a shot's guides from its camera, with a mask
     if (p["name"] == "Mio")
       CHECK(p["covers"].get<double>() > (*mio)["covers"].get<double>() * 4.0);
   CHECK(w.fails("shot.render", {{"shot", "Nope"}}).code == atm::ErrorCode::UnknownId);
+}
+
+TEST_CASE("world: shot.render says in words where each person is in the frame and which way they face", "[world][gpu]") {
+  World w;
+  write_box_glb(w.dir / "mio.glb", 0.5f, 1.7f, 0.3f);
+  w.call("character.update", {{"character", "Mio"}, {"model", (w.dir / "mio.glb").string()}});
+  // The default camera stands 6 m in front (+z) and looks at the middle: one Mio on the left facing it, one in the middle
+  // turned to +x (the right of the frame), one on the right with her back to it.
+  w.call("scene.create", {{"name", "Pier"},
+                          {"place", json::array({{{"entry", "Mio"}, {"position", {-1.5, 0, 0}}, {"turn", 0}},
+                                                 {{"entry", "Mio"}, {"position", {0, 0, 0}}, {"turn", 90}},
+                                                 {{"entry", "Mio"}, {"position", {1.5, 0, 0}}, {"turn", 180}}})}});
+  w.call("shot.create", {{"scene", "Pier"}, {"name", "Wide"}});
+  auto r = w.engine->call("shot.render", {{"project", w.project}, {"shot", "Wide"}, {"width", 320}, {"height", 180}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  REQUIRE(r);
+  INFO(r->dump(2));
+  std::vector<std::string> words;
+  for (const json &p : (*r)["placements"])
+    words.push_back(p.value("framing", std::string()));
+  REQUIRE(words.size() == 3);
+  std::sort(words.begin(), words.end(), [](const std::string &a, const std::string &b) { return a.find("left") < b.find("left"); });
+  const auto has = [&](const std::string &needle) { return std::any_of(words.begin(), words.end(), [&](const std::string &s) { return s.find(needle) != std::string::npos; }); };
+  CHECK(has("Mio is on the left of the frame, seen full figure, head to feet, facing the camera."));
+  CHECK(has("Mio is in the middle of the frame, seen full figure, head to feet, in profile, facing frame right."));
+  CHECK(has("Mio is on the right of the frame, seen full figure, head to feet, with the back to the camera."));
+  // Closer, with a long lens: from the waist or chest up.
+  w.call("shot.create", {{"scene", "Pier"}, {"name", "Close"}, {"camera", {{"position", {0, 1.5, 3}}, {"target", {0, 1.5, 0}}, {"lens_mm", 85}}}});
+  const json close = w.call("shot.render", {{"shot", "Close"}, {"width", 320}, {"height", 180}});
+  bool upper = false;
+  for (const json &p : close["placements"])
+    upper = upper || p.value("framing", std::string()).find("up") != std::string::npos;
+  CHECK(upper);
+  CHECK(close["framing"].get<std::string>().find("in profile") != std::string::npos);
+}
+
+TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked to the shot, and again as another Take", "[world][gpu][gen]") {
+  _putenv_s("ATTOME_MOCK_ENGINE", "1"); // gen.image under the mock engine: the start picture as it is
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-shotgen");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  write_box_glb(dir / "mio.glb", 0.5f, 1.7f, 0.3f);
+  std::vector<uint8_t> grey(64 * 64 * 4, 150);
+  REQUIRE(atm::media::write_png((dir / "mio_face.png").string(), grey.data(), 64, 64));
+  ok(e, "character.create", {{"project", project}, {"name", "Mio"}, {"description", "a woman in a red coat"}, {"model", (dir / "mio.glb").string()},
+                             {"references", json::array({(dir / "mio_face.png").string()})}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Pier"}, {"place", json::array({{{"entry", "Mio"}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Wide"}});
+  CHECK(err(e, "shot.generate", {{"project", project}, {"shot", "Wide"}}).rule == "E_PARAM"); // no prompt yet
+  auto r = e.call("shot.generate", {{"project", project}, {"shot", "Wide"}, {"prompt", "Mio waits by the water."}, {"seconds", 0.5}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  INFO((r ? r->dump(2).substr(0, 3000) : r.error().message));
+  REQUIRE(r);
+  const std::string clip = (*r)["clip"];
+  CHECK((*r)["model"] == atm::api::kMockModel);
+  CHECK(fs::is_regular_file(u8path((*r)["first_frame"].get<std::string>())));
+  const auto wait = [&](const json &started) {
+    REQUIRE(started["job_id"].is_string());
+    for (int i = 0; i < 3000; ++i) {
+      json state = ok(e, "jobs.get", {{"job_id", started["job_id"]}});
+      if (state["state"] != "running") {
+        (void)ok(e, "gen.status", {{"project", project}});
+        return state;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return json{{"state", "timeout"}};
+  };
+  CHECK(wait((*r)["job"])["state"] == "done");
+  // The shot keeps its prompt and its clip; the clip its shot, its first frame and the words with {Mio} (read from the cast).
+  const json shot = ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}});
+  CHECK(shot["clip"] == clip);
+  CHECK(shot["prompt"] == "Mio waits by the water.");
+  json got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["name"] == "Wide");
+  CHECK(got["media_ref"]["shot"]["id"] == shot["id"]);
+  CHECK(got["media_ref"]["inputs"]["start_image"] == (*r)["first_frame"]);
+  const std::string words = got["media_ref"]["inputs"]["prompt"];
+  CHECK(words.find("Mio waits by the water.") == 0);
+  CHECK(words.find("{Mio} is in the middle of the frame") != std::string::npos);
+  CHECK(got["media_ref"]["workflow"].dump().find("attome.character") != std::string::npos); // her pictures as references
+  CHECK(got["media_ref"]["takes"].size() == 1);
+  // Again: the same clip, a new first frame, another Take; the first one stays.
+  const json again = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"seed", 99}});
+  CHECK(again["clip"] == clip);
+  CHECK(again["first_frame"] != (*r)["first_frame"]);
+  CHECK(wait(again["job"])["state"] == "done");
+  got = ok(e, "project.get", {{"project", project}, {"id", clip}})["object"];
+  CHECK(got["media_ref"]["inputs"]["start_image"] == again["first_frame"]);
+  CHECK(got["media_ref"]["takes"].size() == 2);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }

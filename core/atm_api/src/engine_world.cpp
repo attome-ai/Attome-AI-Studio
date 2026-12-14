@@ -34,6 +34,15 @@ tl::unexpected<Error> no_scene(const std::string &who) {
   return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + who + "\" is not a scene of the project.", {}, "See the scenes with scene.list, or make one with scene.create.");
 }
 
+// A shot as the Tools give it: its name, camera, prompt (what happens in it) and the clip made from it.
+json listed_shot(const std::string &id, const json &shot) {
+  json out = {{"id", id}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
+              {"prompt", shot.value("prompt", std::string())}};
+  if (shot.value("clip", json()).is_string())
+    out["clip"] = shot["clip"];
+  return out;
+}
+
 // A scene as the Tools give it: its placements with the name and kind of what they stand for, its shots in their order.
 json listed_scene(const std::string &id, const json &scene, const json &cast) {
   const auto entry_of = [&](const std::string &chr) -> const json & {
@@ -57,7 +66,7 @@ json listed_scene(const std::string &id, const json &scene, const json &cast) {
   for (const json &sid : scene.value("shot_order", json::array()))
     if (sid.is_string() && all.contains(sid.get<std::string>())) {
       const json &shot = all[sid.get<std::string>()];
-      shots.push_back({{"id", sid}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())}});
+      shots.push_back(listed_shot(sid.get<std::string>(), shot));
     }
   return {{"id", id}, {"name", scene.value("name", std::string())}, {"set", std::move(set)}, {"placements", std::move(placements)}, {"shots", std::move(shots)}};
 }
@@ -341,8 +350,10 @@ Result<json> Engine::Impl::shot_get(const json &params) {
   ATM_TRY(gen::ShotRef ref, shot_ref(pr->doc.root(), params));
   const json &scene = object_at(pr->doc.root(), "scenes")[ref.scene];
   const json &shot = object_at(scene, "shots")[ref.shot];
-  return json{{"id", ref.shot}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
-              {"scene", ref.scene}, {"scene_name", scene.value("name", std::string())}};
+  json out = listed_shot(ref.shot, shot);
+  out["scene"] = ref.scene;
+  out["scene_name"] = scene.value("name", std::string());
+  return out;
 }
 
   // shot.create {project, scene, name?, camera?}: a new shot, last of its scene. Without a name it is "Shot N"; without a
@@ -368,15 +379,23 @@ Result<json> Engine::Impl::shot_create(const json &params) {
       name = "Shot " + std::to_string(n);
   }
   ATM_TRY(json camera, camera_of(gen::default_camera(), params.value("camera", json())));
+  json value = {{"name", name}, {"camera", camera}};
+  if (params.contains("prompt")) {
+    if (!params["prompt"].is_string())
+      return bad_param("prompt", "must be a text: what happens in the shot");
+    value["prompt"] = params["prompt"];
+  }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", sid + "/shots/$new:h"},
-                                                                        {"value", {{"name", name}, {"camera", camera}}}}})},
+                                                                        {"value", value}}})},
                                                   {"label", "Add the shot " + name}}}}));
-  return json{{"id", applied["id_map"].value("$new:h", std::string())}, {"name", name}, {"camera", camera}, {"scene", sid},
-              {"revision", applied["revision"]}};
+  json out = listed_shot(applied["id_map"].value("$new:h", std::string()), value);
+  out["scene"] = sid;
+  out["revision"] = applied["revision"];
+  return out;
 }
 
-  // shot.update {project, shot, scene?, name?, camera?}: camera is laid over the one there is.
+  // shot.update {project, shot, scene?, name?, camera?, prompt?}: camera is laid over the one there is.
 Result<json> Engine::Impl::shot_update(const json &params) {
   ATM_PROFILE_SCOPE("api.shot_update");
   ATM_TRY(Project *pr, project(params));
@@ -403,13 +422,20 @@ Result<json> Engine::Impl::shot_update(const json &params) {
     ATM_TRY(json camera, camera_of(std::move(base), params["camera"]));
     ops.push_back(set_field(ref.shot, shot, "camera", std::move(camera)));
   }
+  if (params.contains("prompt")) {
+    if (!params["prompt"].is_string())
+      return bad_param("prompt", "must be a text: what happens in the shot");
+    ops.push_back(set_field(ref.shot, shot, "prompt", params["prompt"]));
+  }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name or camera.");
+    return world_error("Nothing to change.", "Give name, camera or prompt.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];
-  return json{{"id", ref.shot}, {"name", now.value("name", std::string())}, {"camera", now.value("camera", json::object())},
-              {"scene", ref.scene}, {"revision", applied["revision"]}};
+  json out = listed_shot(ref.shot, now);
+  out["scene"] = ref.scene;
+  out["revision"] = applied["revision"];
+  return out;
 }
 
   // shot.delete {project, shot, scene?}

@@ -5,6 +5,7 @@
 #  - the free view draws the cameras; the selected camera has a handle that moves it; "Camera from view" puts a shot's camera
 #    where the free view looks from
 #  - Draw the guides writes the shot's colour, depth and masks and shows them in the Shot panel
+#  - Generate this shot keeps the prompt, makes the first frame and a clip linked to the shot, with a take
 #  - + beside a scene adds a shot; Delete takes the selected shot out and Ctrl+Z brings it back
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_shot.ps1
@@ -100,6 +101,15 @@ try {
     'expect @shot_guide:colour'
     'expect @shot_guide:depth'
     "shot $work\shot_guides.jpg"
+    'click @field:shot_prompt', 'wait 300'             # what happens, then Generate: the first frame and the video (mock engine)
+    'type Mio waits by the water at night'
+    'click @shot:Harbour_at_night/Close', 'wait 800'
+    'click @field:shot_model', 'wait 400'               # the mock engine's model, not a real one this computer may have
+    'click @shot_model:attome-mock', 'wait 400'
+    'click @button:shot_generate', 'wait 8000'
+    'expect @shot_first_frame'
+    'expect @button:shot_show_clip'
+    "shot $work\shot_generated.jpg"
     'click @button:shot_new:Harbour_at_night', 'wait 1200'
     'expect @shot:Harbour_at_night/Shot_3'
     'click @shot:Harbour_at_night/Shot_3', 'wait 400'
@@ -113,6 +123,7 @@ try {
     'expect @shot:Harbour_at_night/Wide'
   )
   $failed = $run.Errors
+  if (-not $failed -and $run.ExitCode -ne 0) { $failed = "the editor ended with code $($run.ExitCode) before the script finished" }
   if (-not $failed) {
     $close = (Invoke-Attome $run --json call shot.get (Write-Params 'get_close' @{ project = $proj; shot = 'Close' }) | ConvertFrom-Json).result
     $wide = (Invoke-Attome $run --json call shot.get (Write-Params 'get_wide' @{ project = $proj; shot = 'Wide' }) | ConvertFrom-Json).result
@@ -124,11 +135,24 @@ try {
     else {
       $guides = Join-Path (Join-Path $proj '.attome\guides') $close.id
       foreach ($f in 'colour.png', 'depth.png') { if (-not (Test-Path (Join-Path $guides $f))) { $failed = "Draw the guides wrote no $f in $guides" } }
+      if (-not $failed) {
+        if ($close.prompt -ne 'Mio waits by the water at night') { $failed = "the shot's prompt was not kept: '$($close.prompt)'" }
+        elseif (-not $close.clip) { $failed = "Generate this shot made no clip for Close" }
+        else {
+          $clip = (Invoke-Attome $run --json call project.get (Write-Params 'get_clip' @{ project = $proj; id = $close.clip }) | ConvertFrom-Json).result.object
+          if ($clip.media_ref.shot.id -ne $close.id) { $failed = "the clip is not linked to its shot: $($clip.media_ref.shot | ConvertTo-Json -Compress)" }
+          else {
+            $t = $clip.media_ref.takes
+            $n = if ($t -is [array]) { $t.Count } elseif ($t) { @($t.PSObject.Properties).Count } else { 0 }
+            if ($n -lt 1) { $failed = "the shot's clip has no take: $($clip.media_ref | ConvertTo-Json -Compress -Depth 3)" }
+          }
+        }
+      }
     }
   }
   Stop-Daemon $run
 } finally { Remove-Item Env:\ATTOME_MOCK_ENGINE -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "FAIL: $failed" -ForegroundColor Red; exit 1 }
-Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, draws its guides, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
+Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, draws its guides, generates a shot, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
 exit 0

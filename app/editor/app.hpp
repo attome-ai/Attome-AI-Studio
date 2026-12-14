@@ -720,6 +720,11 @@ private:
   void shot_set_camera(json camera); // shot.update camera on the selected shot
   void shot_camera_from_view();
   void shot_render_guides();
+  void shot_generate();
+  void draw_shot_video(const json &scene, const json &shot);
+  std::string shot_model_;   // the video model the Shot panel generates with; empty: the engine's choice
+  bool shot_prompt_active_ = false;
+  std::string shot_prompt_buf_;
   void draw_shot_guides(const json &scene, const json &shot);
   std::string shot_guides_stamp(const json &scene, const json &shot) const; // what the guides were drawn from
   struct ShotGuides {

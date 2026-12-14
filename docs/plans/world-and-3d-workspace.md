@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) is next.
 
 ## The idea
 
@@ -233,10 +233,59 @@ references -> first frame -> H3 / Singularity with start_image and the cast's re
   the most real) and Z-Image about 0.75-0.85 (default 0.8); above it the guide is ignored (the same picture for two
   different shots), below it the boxes stay. A box has no front (she faced away once): 4c should draw a front mark on
   a proxy, or say the facing in the words. Faces differ in every picture: identity is the references' job (4c).
-- 4c. A clip made from a shot: the clip keeps the shot's ID; "Generate this shot" (Shot panel, and a Tool for agents)
-  renders the guides, makes the first frame from them, and creates the clip with that start_image, the placed cast as
-  its Character inputs (references and descriptions into the prompt) and the Sequence's size; the take lands on the
-  timeline as any take does.
+- 4c. A clip made from a shot (designed and approved 2026-12-14). What exists: gen.create_clip makes a clip
+  with a model, a prompt, the cast as Character nodes (`characters`: their pictures feed the references) and a start
+  from another clip's frame; the ComfyUI provider already uploads a start_image given as a file path. Missing: a
+  start picture from a file, a link from a clip to its shot, a prompt on the shot, the facing of each person.
+  - c1. The shot gets `prompt` (what happens in it; shot.update / shot.create, the Shot panel's Prompt box) and
+    `clip` (the generative clip made from it, set by c3).
+  - c2. shot.render answers a `framing` sentence per placement in the frame, from the 3D: where in the frame
+    (left / middle / right third), how much of the person shows (from the box: full figure, from the knees, the
+    waist, the chest, a close-up), and which way they face from the camera's side (towards the camera, three
+    quarters, in profile left or right, from behind), from the placement's turn against the camera's direction. A box
+    has no front, so this is what tells the model which way someone faces (lab experiment 56); it also helps any model.
+  - c3. `shot.generate {project, shot, prompt?, model?, image_model?, strength?, seconds?, megapixels?, seed?, run?}`
+    (engine_guides.cpp, no change to gen_comfy.cpp):
+    1. shot.render; 2. the first frame: gen.image from the colour guide, the words being the shot's prompt, the
+    framing sentences and each placed entry's description, in the canvas's shape (Krea 2 at 0.65 by default);
+    3. the clip: the first time gen.create_clip with `start_image` (new parameter: a picture file into the exposed
+    start_image), `characters` = the placed entries in the frame that have pictures (their references), the prompt +
+    framing; the model default MiniMax H3 Singularity (it takes references) when installed. The clip's media_ref
+    keeps `shot` and the guides' stamp; the shot keeps `clip`. Again later: the same clip gets the new start picture
+    and prompt and is run again, so the new video is another Take of it and the old ones stay (never overwritten).
+    4. with run (default true) gen.run. The answer: the clip, the first frame's path, the framing, the job.
+  - c4. Editor, Shot panel: Prompt box; model choice (video models that take a start picture); "Generate this shot"
+    (shows the first frame as soon as it is made, then the job's progress); a "changed since" mark when the shot's
+    camera, blocking or prompt changed after its clip was made; "Show in the timeline" opens Edit at the clip.
+  - c5. Tests: engine ([world]: framing words for a front, a side and a back placement; shot.generate under the mock
+    engine makes and re-runs one clip, two takes, the shot linked); gen.image under the mock engine writes the start
+    picture tinted (so UI tests run without the models); ux_shot.ps1 generates a shot. Then a real run with ComfyUI
+    in 4d.
+  - Left for later: a front mark drawn on stand-in models (the words do it now); people placed differently per shot;
+    a camera move.
+- 4c as built:
+  - Shots have `prompt` and `clip` (shot.create / shot.update / shot.get; rule G_WORLD checks both are text).
+  - shot.render answers `framing` per placement in the frame and for the whole shot: the third of the frame, for a
+    character how much shows (full figure; knees, waist or chest up; a close-up; the head out of the frame) from where
+    its feet and the top of its model fall, and which way it faces (the camera, three quarters towards or away,
+    profile facing frame left or right, the back), from its turn against the way to the camera.
+  - gen.create_clip `start_image` (a picture file into the exposed start_image).
+  - shot.generate (engine_guides.cpp): guides, the first frame (gen.image from the colour guide; the words: the prompt
+    and the framing with each name expanded to its description) in <project>/.attome/frames/<shot>_<id>.png (a new
+    file each time), then the clip: the first time made with the framing written as {Name} (the clip follows the cast),
+    the placed cast in the frame with pictures as `characters`, and the shot's `clip` set in the same edit (one Undo);
+    later the same clip's start_image, prompt and link replaced, so the run is another Take. The clip's media_ref keeps
+    `shot: {id, layout}`, layout a hash of gen::shot_layout (camera, prompt, set, placements, their models). Default
+    model: H3 Singularity, then H3, then FastH3 when ready, else any ready model that starts from a picture.
+  - gen.image under the mock engine copies the start picture (or writes grey): tests need no image model.
+  - Shot panel: Video section under the name: What happens (the prompt), Video model (Automatic or a ready model that
+    starts from a picture), Generate this shot / Generate again with the job's progress or failure, the first frame,
+    the takes, "The shot has changed since it was made" (layout hash), Show in the timeline. Lens and camera under it.
+  - Tests: [world] framing words (front, profile right, back; waist-up close) and shot.generate under the mock engine
+    (one clip, linked, two Takes, the first frame replaced); ux_shot.ps1 types a prompt, picks the mock model,
+    generates and checks the prompt, the clip, its link and a Take, and now fails when the editor exits early.
+  - Known: shot.generate makes the first frame before it answers, so the editor waits a few seconds (ComfyUI) on the
+    click; the characters of a clip made earlier do not follow later blocking changes (only its picture and words do).
 - 4d. The proof: one scene, one character, two shots (a wide and a close from another side); gen.check_take on both;
   the result and what it teaches into FILM_LAB.md and the film skill.
 

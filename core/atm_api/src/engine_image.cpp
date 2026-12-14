@@ -136,6 +136,24 @@ Result<json> Engine::Impl::gen_image(const json &params) {
   } else if (to_path(output).extension() != ".png") {
     return bad_param("output", "must be a .png file");
   }
+  // The mock engine (ATTOME_MOCK_ENGINE, for tests): no model; the start picture as it is, or a plain grey one.
+  if (std::getenv("ATTOME_MOCK_ENGINE")) {
+    const fs::path png = to_path(output);
+    ATM_CHECK(storage::make_dirs(png.parent_path()));
+    if (!start.empty()) {
+      ATM_TRY(std::string bytes, storage::read_file(to_path(start)));
+      ATM_CHECK(storage::atomic_write(png, bytes));
+    } else {
+      std::vector<uint8_t> grey(size_t(width) * size_t(height) * 4, 128);
+      ATM_CHECK(media::write_png(output, grey.data(), width, height));
+    }
+    json out = {{"path", output}, {"model", model_id}, {"width", width}, {"height", height}, {"seed", seed}, {"steps", steps}, {"made_in", 0.0}, {"mock", true}};
+    if (!start.empty()) {
+      out["start_image"] = start;
+      out["strength"] = strength;
+    }
+    return out;
+  }
   // Not on this computer at all: say so before ComfyUI is asked (it would only name the first file it misses).
   if (!model_installed(m->id))
     return fail(ErrorCode::ModelMissing, "E_MODEL_FILE", std::string("The picture model (") + m->title + ") is not on this computer.", {}, m->hint);

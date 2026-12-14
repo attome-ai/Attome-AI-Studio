@@ -43,6 +43,10 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
 // 1.2 m above the middle, with a 35 mm lens.
 json default_camera();
 
+// What a shot's clip is made from, as one text: the shot's camera and prompt, the scene's set and placements, and the
+// models of what is placed. A clip keeps a hash of it (shot.generate); when it differs, the shot changed since.
+std::string shot_layout(const json &scene, const json &shot, const json &cast);
+
 // A lens's vertical field of view in radians: its focal length on a full-frame camera, 36 mm across the frame's width,
 // for a frame of this aspect (width / height).
 double lens_fov_y(double lens_mm, double aspect);

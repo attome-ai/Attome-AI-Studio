@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include "atm/base/profiler.hpp"
+#include "atm/base/hash.hpp"
 #include "atm/gen/world.hpp"
 #include "uidriver.hpp"
 #include "viewport.hpp"
@@ -201,6 +202,134 @@ void App::shot_render_guides() {
   say("Drew the guides of \"" + shot.value("name", selected_shot_) + "\": " + std::to_string(seen) + " of " + std::to_string(total) +
           " placed in the frame.",
       false, false);
+}
+
+void App::shot_generate() {
+  if (selected_shot_.empty())
+    return;
+  // A copy: refresh() below replaces doc_.
+  const std::string name = object_in(object_in(object_in(object_in(doc_, "scenes"), shot_scene_.c_str()), "shots"), selected_shot_.c_str()).value("name", selected_shot_);
+  json params = {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}};
+  if (!shot_model_.empty())
+    params["model"] = shot_model_;
+  json made;
+  gen_job_state_ = json::object();
+  if (!rpc("shot.generate", params, made))
+    return;
+  refresh();
+  const json job = made.value("job", json::object());
+  if (job.value("job_id", json()).is_string()) {
+    gen_job_ = job["job_id"].get<std::string>();
+    gen_job_state_ = {{"state", "running"}, {"progress", 0.0}};
+    next_gen_job_poll_ = 0.0;
+  }
+  const std::string path = made.value("first_frame", std::string());
+  thumbs_.request_large(path);
+  say("Made the first frame of \"" + name + "\"; its video is being made.", false, false);
+}
+
+// The video of the selected shot: what happens (its prompt), the model, Generate, and the clip made from it.
+void App::draw_shot_video(const json &scene, const json &shot) {
+  ImGui::PushFont(g_fonts.bold, 13.0f);
+  ImGui::TextUnformatted("Video");
+  ImGui::PopFont();
+  ImGui::TextColored(hexv(look::fg3), "What happens in the shot");
+  if (!shot_prompt_active_)
+    shot_prompt_buf_ = shot.value("prompt", std::string());
+  shot_prompt_buf_.reserve(4096);
+  char buf[4096];
+  std::snprintf(buf, sizeof buf, "%s", shot_prompt_buf_.c_str());
+  ImGui::InputTextMultiline("##shot_prompt", buf, sizeof buf, ImVec2(-1.0f, 84.0f), ImGuiInputTextFlags_WordWrap);
+  ui_mark("field:shot_prompt");
+  shot_prompt_active_ = ImGui::IsItemActive();
+  shot_prompt_buf_ = buf;
+  if (ImGui::IsItemDeactivatedAfterEdit())
+    commit_edit([this, words = shot_prompt_buf_, id = selected_shot_, sc = shot_scene_] {
+      json done;
+      if (rpc("shot.update", {{"project", project_path_}, {"shot", id}, {"scene", sc}, {"prompt", words}}, done))
+        refresh();
+    });
+
+  // The video models that start from a picture and are ready here.
+  if (!gen_models_loaded_) {
+    gen_models_loaded_ = true;
+    json listed;
+    if (rpc("gen.models", json::object(), listed))
+      gen_models_ = listed.value("models", json::array());
+  }
+  std::vector<std::pair<std::string, std::string>> models; // id, title
+  for (const json &m : gen_models_) {
+    const json accepts = m.value("accepts", json::array());
+    if (m.value("clip_type", std::string()) == "video" && m.value("ready", false) &&
+        std::find(accepts.begin(), accepts.end(), "start_image") != accepts.end())
+      models.emplace_back(m.value("id", std::string()), m.value("title", m.value("id", std::string())));
+  }
+  ImGui::TextColored(hexv(look::fg3), "Video model");
+  ImGui::SetNextItemWidth(-1.0f);
+  std::string shown = "Automatic (the cast's pictures when it can)";
+  for (const auto &[id, title] : models)
+    if (id == shot_model_)
+      shown = title;
+  if (ImGui::BeginCombo("##shot_model", shown.c_str())) {
+    if (ImGui::Selectable("Automatic (the cast's pictures when it can)", shot_model_.empty()))
+      shot_model_.clear();
+    ui_mark("shot_model:automatic");
+    for (const auto &[id, title] : models) {
+      if (ImGui::Selectable(title.c_str(), id == shot_model_))
+        shot_model_ = id;
+      ui_mark("shot_model:" + id);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:shot_model");
+
+  const std::string clip_id = shot.value("clip", json()).is_string() ? shot["clip"].get<std::string>() : std::string();
+  const json *clip = clip_id.empty() ? nullptr : clip_json(clip_id);
+  const bool running = !gen_job_.empty();
+  const bool has_words = !shot_prompt_buf_.empty();
+  if (soft_button("shot_generate", clip ? "Generate again" : "Generate this shot", ImVec2(0.0f, 30.0f), has_words && !running, true))
+    pending_ = [this] { shot_generate(); };
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", has_words ? "Draw the guides, make the first frame from them, then the video that starts on it, with the cast's pictures. "
+                                        "Again: another take of the same clip; the earlier ones stay."
+                                      : "Write what happens in the shot first.");
+  if (running) {
+    ImGui::ProgressBar(float(gen_job_state_.value("progress", 0.0)), ImVec2(-1.0f, 6.0f), "");
+    ImGui::TextColored(hexv(look::fg3), "%s", gen_job_state_.value("detail", std::string("Starting")).c_str());
+  } else if (gen_job_state_.value("state", std::string()) == "failed") {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::blocked), "%s", gen_job_state_.value("error", json::object()).value("message", std::string("The video could not be made.")).c_str());
+    ImGui::PopTextWrapPos();
+  }
+  if (!clip)
+    return;
+  const json media = clip->value("media_ref", json::object());
+  const std::string first = media.value("inputs", json::object()).value("start_image", std::string());
+  if (!first.empty()) {
+    thumbs_.request_large(first);
+    const float w = ImGui::GetContentRegionAvail().x, h = w * float(std::max(1, canvas_h_)) / float(std::max(1, canvas_w_));
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##first_frame", ImVec2(w, h));
+    ui_mark("shot_first_frame");
+    if (const auto tex = thumb_tex_.find(Thumbs::large_key(first)); tex != thumb_tex_.end() && tex->second)
+      draw_texture(ImGui::GetWindowDrawList(), tex->second, at, ImVec2(at.x + w, at.y + h), false, 4.0f);
+    else
+      ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + h), hex(look::raised), 4.0f);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The first frame the video starts on");
+  }
+  const size_t takes = media.value("takes", json::object()).size();
+  ImGui::TextColored(hexv(look::fg2), "%s: %zu take%s", clip->value("name", clip_id).c_str(), takes, takes == 1 ? "" : "s");
+  const std::string made_from = media.value("shot", json::object()).value("layout", std::string());
+  if (!made_from.empty() && made_from != blake3_hex(atm::gen::shot_layout(scene, shot, object_in(doc_, "cast"))))
+    ImGui::TextColored(hexv(look::accent2), "The shot has changed since it was made: generate again.");
+  if (soft_button("shot_show_clip", "Show in the timeline", ImVec2(0.0f, 28.0f)))
+    pending_ = [this, clip_id] {
+      ws_ = Workspace::Edit;
+      select_clips({clip_id}, false);
+      if (const ClipUi *c = find_clip(clip_id))
+        seek(c->start);
+    };
 }
 
 // The guides of the selected shot: the button that draws them, the colour and depth pictures, who is in the frame.
@@ -624,7 +753,12 @@ void App::draw_shot_properties() {
         refresh();
     };
 
-  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  draw_shot_video(scene, shot);
+  ImGui::Dummy(ImVec2(0.0f, 10.0f));
+  ImGui::PushFont(g_fonts.bold, 13.0f);
+  ImGui::TextUnformatted("Camera");
+  ImGui::PopFont();
   ImGui::TextColored(hexv(look::fg3), "Lens (focal length on a full-frame camera)");
   if (!shot_lens_active_)
     shot_lens_edit_ = camera.value("lens_mm", 35.0f);

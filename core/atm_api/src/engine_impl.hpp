@@ -496,6 +496,8 @@ struct Engine::Impl {
   Result<json> shot_update(const json &params);
   Result<json> shot_delete(const json &params);
   Result<json> shot_render(const json &params);
+  Result<json> shot_generate(const json &params);
+  std::string shot_video_model() const;
   // The 3D drawing of shot.render (engine_guides.cpp): made on first use, kept with the models it has on the GPU.
   struct GuideModel {
     fs::file_time_type written;

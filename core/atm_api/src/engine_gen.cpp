@@ -743,6 +743,16 @@ Result<json> Engine::Impl::gen_create_clip(const json &params) {
       start_crop = c;
     }
   }
+  // A picture file to start on (a first frame made apart, such as shot.generate's): the exposed start_image's value.
+  if (params.contains("start_image")) {
+    if (!params["start_image"].is_string() || !fs::is_regular_file(to_path(params["start_image"].get<std::string>())))
+      return bad_param("start_image", "must be the path of a picture file that exists");
+    if (!start_reference.empty())
+      return bad_param("start_image", "and start_from both give the first picture: give one");
+    if (!face.contains("start_image") || (decl && !decl->takes("start_image")))
+      return fail(ErrorCode::InvalidArgument, "G_SETTING", "This model or workflow cannot start from a picture.", {}, "Pick a model that accepts a start picture.");
+    inputs["start_image"] = params["start_image"];
+  }
   if (!start_reference.empty() && !gen::start_from(instance, start_reference, start_at, start_crop))
     return fail(ErrorCode::InvalidArgument, "G_SETTING", "This workflow has no start picture to start on a clip's last frame.", {},
                 "Use a workflow with a node that takes a start_image, exposed as \"start_image\".");
@@ -918,8 +928,12 @@ Result<json> Engine::Impl::gen_create_clip(const json &params) {
     if (!(params.contains("with_audio") ? params.value("with_audio", false) : speaks))
       clip_value["audio"] = {{"gain_db", -96.0}};
   }
+  if (params.contains("shot_link")) // shot.generate: the shot the clip is made from (engine_guides.cpp)
+    clip_value["media_ref"]["shot"] = params["shot_link"];
   ops.push_back({{"op", "add"}, {"path", track + "/clips/$new:clip"}, {"value", std::move(clip_value)}});
-  ATM_TRY(json applied, project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Add generative clip"}}}}));
+  for (const json &op : params.value("extra_ops", json::array())) // shot.generate's own changes, in the same edit (one Undo)
+    ops.push_back(op);
+  ATM_TRY(json applied, project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", params.value("label", std::string("Add generative clip"))}}}}));
   const json &ids = applied["id_map"];
   json made = {{"clip", ids.value("$new:clip", std::string())},
                {"track", ids.value("$new:track", track)}, {"width", width}, {"height", height}, {"seconds", seconds},

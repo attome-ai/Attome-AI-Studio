@@ -79,6 +79,14 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
   return by_name;
 }
 
+std::string shot_layout(const json &scene, const json &shot, const json &cast) {
+  json what = {shot.value("camera", json::object()), shot.value("prompt", std::string()), scene.value("set", json()),
+               scene.value("placements", json::object())};
+  for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p)
+    what.push_back(object_at(cast, p->value("entry", std::string()).c_str()).value("model", json()));
+  return what.dump();
+}
+
 double lens_fov_y(double lens_mm, double aspect) {
   return 2.0 * std::atan(18.0 / (std::max(1.0, lens_mm) * std::max(1e-3, aspect)));
 }
@@ -147,6 +155,10 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
       else if (const auto [first, fresh] = shot_names.emplace(lowered(shot), hid); !fresh)
         add(hid + "/name", hid, "Two shots of the scene \"" + name + "\" are named \"" + shot + "\": " + first->second + " and " + hid + ".",
             "Give each shot of a scene its own name.");
+      if (const auto prompt = h->find("prompt"); prompt != h->end() && !prompt->is_string())
+        add(hid + "/prompt", hid, "The prompt of the shot \"" + shot + "\" must be a text.", "Write what happens in the shot.");
+      if (const auto clip = h->find("clip"); clip != h->end() && !clip->is_string())
+        add(hid + "/clip", hid, "The clip of the shot \"" + shot + "\" must be a clip's ID.", "shot.generate sets it; take it away to make a new clip.");
       const auto cam = h->find("camera");
       if (cam == h->end() || !cam->is_object()) {
         add(hid + "/camera", hid, "The shot \"" + shot + "\" has no camera.", "Write {\"position\": [0, 1.6, 6], \"target\": [0, 1.2, 0], \"lens_mm\": 35}.");
