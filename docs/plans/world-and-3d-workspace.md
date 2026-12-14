@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 (guides into generation) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) is next.
 
 ## The idea
 
@@ -191,9 +191,56 @@ camera per shot for now; a camera path comes later.
 - Not yet: a camera path (moves during a shot); the camera view's drag circles the target (no pan-and-tilt of the head
   alone); placements can not differ per shot.
 
-## Later (plan after Step 3 works)
-- Step 4: guides into generation: render depth/outline/pose from a shot, feed the gen workflow, takes land on the
-  timeline. First proof: the same character in two shots from different angles.
+## Step 4: guides into generation (approved 2026-12-14)
+
+Goal: a shot's 3D decides the picture the video model starts from, so two shots of one scene agree on who stands where
+and where the camera is. First proof: the same character in two shots from different angles.
+
+What the installed models take (catalog_builtin.cpp, the models folder on this machine, read 2026-12-14):
+- Video: MiniMax H3, FastH3 and Singularity v1/v2 accept start_image, end_image, voice, continue_from; Singularity also
+  references. None takes a depth or control video. So the 3D reaches the video through the **first frame** (and the
+  cast's references), not through a per-frame guide.
+- Stills: Krea 2 Turbo and Z-Image Turbo. gen.image is text to image (plus Krea style images); it cannot start from a
+  picture yet. No ControlNet or depth models are installed.
+
+Route without downloads: render the shot -> image to image (the render as the start, part noise) with the cast's
+references -> first frame -> H3 / Singularity with start_image and the cast's references -> take on the timeline.
+
+- 4a. `shot.render` (Tool): draws a shot's guides off screen with the Raster at the Sequence's size: a colour render
+  (each model in its colours, plain light), depth (near is light) and a mask per cast entry (from the object IDs). The Shot panel gets "Render guides" and shows them. Engine tests; ux_shot.ps1 grows a step.
+- 4a as built:
+  - `shot.render {project, shot, scene?, sequence?, width?, height?}` (engine_guides.cpp) draws with a Raster the engine
+    makes on first use and keeps, with the models it has read (read again when the file changes). Writes colour.png
+    (sky grey, a 120 m grey ground, models in their glTF colours as the viewport shows them), depth.png (8-bit inverse
+    depth from the nearest to the farthest thing drawn, as depth estimators give it; the sky black; 8 bits because
+    ComfyUI's LoadImage reads 8 bits) and mask_<placement>.png into <project>/.attome/guides/<shot>/, written over.
+  - The answer lists each placement: in_frame, covers (share of the frame), box (0..1), distance_m, cut_by_edge; an
+    entry with no 3D model is listed as not_drawn. So an agent can check a shot before generating.
+  - The layout is shared code, so the guide is what the Camera view shows: gpu::stand (a model standing at its place),
+    gpu::shot_camera (view, projection, near and far) and gen::lens_fov_y; the editor's viewport uses them too.
+  - Shot panel: Guides, "Draw the guides" (marked when the shot, its blocking, a model or the frame changed since),
+    the colour and depth pictures and a line per placement. Thumbs::forget reads a rewritten file again.
+  - Tests: [world] "shot.render draws a shot's guides" (a box in the middle of a default shot, one 60 m aside not in
+    the frame, an entry without a model not drawn, 85 mm covers more than 4x 35 mm); ux_shot.ps1 draws Close's guides.
+- 4b. gen.image gains `start_image` and `strength` (VAE-encode the picture, sample with denoise = strength), for both
+  image models; the mock engine too. Then a short lab run on this machine, recorded in FILM_LAB.md: strength 0.5-0.85,
+  Z-Image against Krea, with and without the entry's portrait as a style image; does the layout survive and does the
+  person look like the cast entry? What holds goes into a skill (as an option until it is solid).
+- 4c. A clip made from a shot: the clip keeps the shot's ID; "Generate this shot" (Shot panel, and a Tool for agents)
+  renders the guides, makes the first frame from them, and creates the clip with that start_image, the placed cast as
+  its Character inputs (references and descriptions into the prompt) and the Sequence's size; the take lands on the
+  timeline as any take does.
+- 4d. The proof: one scene, one character, two shots (a wide and a close from another side); gen.check_take on both;
+  the result and what it teaches into FILM_LAB.md and the film skill.
+
+Risks and options for later:
+- A box or a rough model gives image to image little to hold: layout and camera carry, the look must come from the
+  references. A real 3D model per cast entry (image to 3D, or Blender) makes it better; that is a separate step.
+- If image to image cannot keep the layout at a strength that changes the look enough, a depth ControlNet for Z-Image
+  is the next thing to try. It is a download: list the files and sizes and ask first.
+- A camera path (a move during the shot) needs a guide video, which these video models do not take; later.
+
+## Later
 - Step 5: an Agent panel docked in every workspace, using the same Tools.
 
 ## Next session

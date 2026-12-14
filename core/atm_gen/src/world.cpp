@@ -79,6 +79,10 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
   return by_name;
 }
 
+double lens_fov_y(double lens_mm, double aspect) {
+  return 2.0 * std::atan(18.0 / (std::max(1.0, lens_mm) * std::max(1e-3, aspect)));
+}
+
 json default_camera() {
   return {{"position", {0.0, 1.6, 6.0}}, {"target", {0.0, 1.2, 0.0}}, {"lens_mm", kDefaultLensMm}};
 }

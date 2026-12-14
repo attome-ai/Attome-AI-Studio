@@ -4,6 +4,7 @@
 #  - dragging in the camera view moves the shot's camera, saved when the mouse rests
 #  - the free view draws the cameras; the selected camera has a handle that moves it; "Camera from view" puts a shot's camera
 #    where the free view looks from
+#  - Draw the guides writes the shot's colour, depth and masks and shows them in the Shot panel
 #  - + beside a scene adds a shot; Delete takes the selected shot out and Ctrl+Z brings it back
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_shot.ps1
@@ -93,6 +94,12 @@ try {
     'click @button:shot_camera_from_view', 'wait 1000' # Wide is seen from where the free view looks from
     'click @button:shot_view_camera', 'wait 800'
     "shot $work\shot_wide_from_view.jpg"
+    'click @shot:Harbour_at_night/Close', 'wait 600'
+    'click @button:shot_view_camera', 'wait 600'
+    'click @button:shot_render_guides', 'wait 2500'     # the guides of Close, drawn from its camera
+    'expect @shot_guide:colour'
+    'expect @shot_guide:depth'
+    "shot $work\shot_guides.jpg"
     'click @button:shot_new:Harbour_at_night', 'wait 1200'
     'expect @shot:Harbour_at_night/Shot_3'
     'click @shot:Harbour_at_night/Shot_3', 'wait 400'
@@ -114,10 +121,14 @@ try {
     if ([double]$c.lens_mm -ne 35) { $failed = "the lens button did not make Close 35 mm: $($c | ConvertTo-Json -Compress)" }
     elseif ([math]::Abs([double]$c.position[0]) -lt 0.2) { $failed = "Close's camera did not move round or along x: $($c | ConvertTo-Json -Compress)" }
     elseif ([math]::Abs([double]$w.position[0]) -lt 0.01 -and [math]::Abs([double]$w.position[2] - 6) -lt 0.01) { $failed = "Camera from view did not move Wide's camera: $($w | ConvertTo-Json -Compress)" }
+    else {
+      $guides = Join-Path (Join-Path $proj '.attome\guides') $close.id
+      foreach ($f in 'colour.png', 'depth.png') { if (-not (Test-Path (Join-Path $guides $f))) { $failed = "Draw the guides wrote no $f in $guides" } }
+    }
   }
   Stop-Daemon $run
 } finally { Remove-Item Env:\ATTOME_MOCK_ENGINE -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "FAIL: $failed" -ForegroundColor Red; exit 1 }
-Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
+Write-Host "PASS: the Shot workspace lists shots, looks through their cameras, changes lens, moves cameras in both views and from the free view, draws its guides, adds, deletes and undoes (captures in $work)" -ForegroundColor Green
 exit 0

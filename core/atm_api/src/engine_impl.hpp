@@ -34,6 +34,7 @@
 #include "atm/base/time.hpp"
 #include "atm/doc/document.hpp"
 #include "atm/gpu/gpu.hpp"
+#include "atm/gpu/raster.hpp"
 #include "atm/gen/library.hpp"
 #include "atm/skills/skills.hpp"
 #include "atm/gen/models.hpp"
@@ -494,6 +495,18 @@ struct Engine::Impl {
   Result<json> shot_create(const json &params);
   Result<json> shot_update(const json &params);
   Result<json> shot_delete(const json &params);
+  Result<json> shot_render(const json &params);
+  // The 3D drawing of shot.render (engine_guides.cpp): made on first use, kept with the models it has on the GPU.
+  struct GuideModel {
+    fs::file_time_type written;
+    uint64_t key = 0;
+    std::array<gpu::Vec3, 2> bounds;
+    std::array<float, 4> colour{};
+  };
+  std::mutex raster_mutex;
+  std::unique_ptr<gpu::Raster> raster;
+  std::string raster_error;
+  std::map<std::string, GuideModel> guide_models;
   Result<json> gen_save_to_library(const json &params);
   Result<json> gen_reset_clip(const json &params);
   Result<json> gen_save_preset(const json &params);

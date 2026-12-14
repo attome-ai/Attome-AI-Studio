@@ -56,6 +56,15 @@ std::vector<Picture> pictures_of(const json &entry, const std::string &project) 
   return out;
 }
 
+std::string clock_of(double seconds) {
+  char text[32];
+  const int s = int(seconds);
+  std::snprintf(text, sizeof text, "%d:%02d", s / 60, s % 60);
+  return text;
+}
+
+} // namespace
+
 // A texture drawn to fill the box [p, q] (cover) or to fit inside it (contain), with rounded corners.
 void draw_texture(ImDrawList *dl, SDL_Texture *tex, ImVec2 p, ImVec2 q, bool cover, float rounding) {
   float tw = 0.0f, th = 0.0f;
@@ -73,15 +82,6 @@ void draw_texture(ImDrawList *dl, SDL_Texture *tex, ImVec2 p, ImVec2 q, bool cov
   const ImVec2 a(p.x + (w - dw) * 0.5f, p.y + (h - dh) * 0.5f);
   dl->AddImageRounded(id, a, ImVec2(a.x + dw, a.y + dh), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32_WHITE, rounding);
 }
-
-std::string clock_of(double seconds) {
-  char text[32];
-  const int s = int(seconds);
-  std::snprintf(text, sizeof text, "%d:%02d", s / 60, s % 60);
-  return text;
-}
-
-} // namespace
 
 void App::draw_world() {
   ATM_PROFILE_SCOPE("ui.world");

@@ -2,6 +2,7 @@
 // without the Vulkan SDK.
 #include "atm/gpu/raster.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace atm::gpu {
@@ -136,6 +137,31 @@ MeshData grid_lines(float half_extent, float step) {
       g.positions.push_back(v);
   }
   return g;
+}
+
+Mat4 stand(const std::array<Vec3, 2> &file_bounds, bool up_z, Vec3 at, float turn, float scale) {
+  const Mat4 upright = up_z ? rotation_x(-3.14159265358979f / 2.0f) : Mat4{};
+  Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+  for (int i = 0; i < 8; ++i) {
+    const Vec3 c = transform_point(upright, {(i & 1) ? file_bounds[1].x : file_bounds[0].x, (i & 2) ? file_bounds[1].y : file_bounds[0].y,
+                                             (i & 4) ? file_bounds[1].z : file_bounds[0].z});
+    lo = {std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z)};
+    hi = {std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z)};
+  }
+  const Vec3 base{(lo.x + hi.x) * 0.5f, lo.y, (lo.z + hi.z) * 0.5f};
+  return translation(at) * rotation_y(turn) * scaling({scale, scale, scale}) * translation({-base.x, -base.y, -base.z}) * upright;
+}
+
+void shot_camera(Vec3 position, Vec3 target, float fov_y, float aspect, Mat4 &view, Mat4 &projection, float *near_m, float *far_m) {
+  const float dx = position.x - target.x, dy = position.y - target.y, dz = position.z - target.z;
+  const float d = std::max(1e-3f, std::sqrt(dx * dx + dy * dy + dz * dz));
+  const float n = std::max(0.01f, d * 0.01f), f = std::max(200.0f, d * 20.0f);
+  view = look_at(position, target);
+  projection = perspective(fov_y, aspect, n, f);
+  if (near_m)
+    *near_m = n;
+  if (far_m)
+    *far_m = f;
 }
 
 MeshData box_mesh(Vec3 lo, Vec3 hi) {

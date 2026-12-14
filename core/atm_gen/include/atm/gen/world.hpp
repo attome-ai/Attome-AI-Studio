@@ -43,6 +43,10 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
 // 1.2 m above the middle, with a 35 mm lens.
 json default_camera();
 
+// A lens's vertical field of view in radians: its focal length on a full-frame camera, 36 mm across the frame's width,
+// for a frame of this aspect (width / height).
+double lens_fov_y(double lens_mm, double aspect);
+
 // Rule G_WORLD for what is not written as above: a scene with no name or the name of another, a set that is not a
 // location of the cast, a placement whose entry is not in the cast, a position that is not three numbers, a turn
 // that is not a number, a shot with no name or the name of another shot of its scene, a camera without a position and

@@ -100,6 +100,9 @@ inline void detect_fades(ClipUi &c, Rational rate) {
 
 // ===== look of the Editor: the tokens of docs/ATTOME_EDITOR_MOCKUP_V2.html =====================================
 
+// A texture drawn to fill the box [p, q] (cover) or to fit inside it (contain), with rounded corners (app_world.cpp).
+void draw_texture(ImDrawList *dl, SDL_Texture *tex, ImVec2 p, ImVec2 q, bool cover, float rounding);
+
 namespace look {
 constexpr uint32_t txt = 0xb5437a, bg = 0x0d0f15, rail = 0x0a0c11, panel = 0x141821, panel2 = 0x1a1f2b, raised = 0x232a39,
                    line = 0x242b3a, line2 = 0x333c50, fg = 0xeceff6, fg2 = 0xaab3c7, fg3 = 0x8993aa, // fg3 is at least 4.5 : 1 on every surface (it was 3.4 : 1 on a panel, 2.8 : 1 on a raised one)

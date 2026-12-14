@@ -2,7 +2,10 @@
 // what happens to them when an entry of the cast is taken away.
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 
 #include "atm/api/engine.hpp"
 #include "atm/base/id.hpp"
@@ -229,4 +232,92 @@ TEST_CASE("world: what is written wrongly by hand is refused when the project is
   REQUIRE(found.size() == 3); // the camera on its own target, two shots named One, two scenes named A
   for (const auto &p : found)
     CHECK(p.rule == "G_WORLD");
+}
+
+namespace {
+
+fs::path u8path(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+// A box standing on the ground (w x h x d metres, its bottom middle at the origin) as a .glb, of one colour.
+void write_box_glb(const fs::path &path, float w, float h, float d) {
+  std::vector<float> pos;
+  for (int i = 0; i < 8; ++i)
+    pos.insert(pos.end(), {(i & 1) ? w / 2 : -w / 2, (i & 2) ? h : 0.0f, (i & 4) ? d / 2 : -d / 2});
+  const uint16_t faces[6][4] = {{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}};
+  std::vector<uint16_t> idx;
+  for (const auto &f : faces)
+    idx.insert(idx.end(), {f[0], f[1], f[2], f[0], f[2], f[3]});
+  std::string bin(96 + 72, '\0');
+  std::memcpy(bin.data(), pos.data(), 96);
+  std::memcpy(bin.data() + 96, idx.data(), 72);
+  std::string js = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+    "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.6,0.1,0.1,1]}}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],"buffers":[{"byteLength":168}],
+    "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":96},{"buffer":0,"byteOffset":96,"byteLength":72}],
+    "accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-1,0,-1],"max":[1,2,1]},
+                 {"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}]})";
+  while (js.size() % 4)
+    js += ' ';
+  std::string out = "glTF";
+  const auto u32 = [&](uint32_t v) {
+    for (int i = 0; i < 4; ++i)
+      out.push_back(char(v >> (8 * i)));
+  };
+  u32(2);
+  u32(uint32_t(12 + 8 + js.size() + 8 + bin.size()));
+  u32(uint32_t(js.size()));
+  u32(0x4E4F534A);
+  out += js;
+  u32(uint32_t(bin.size()));
+  u32(0x004E4942);
+  out += bin;
+  std::ofstream(path, std::ios::binary).write(out.data(), std::streamsize(out.size()));
+}
+
+} // namespace
+
+TEST_CASE("world: shot.render draws a shot's guides from its camera, with a mask and a place in the frame for each placement", "[world][gpu]") {
+  World w;
+  write_box_glb(w.dir / "mio.glb", 0.5f, 1.7f, 0.3f);
+  w.call("character.update", {{"character", "Mio"}, {"model", (w.dir / "mio.glb").string()}});
+  w.call("character.update", {{"character", "Chair"}, {"model", (w.dir / "mio.glb").string()}});
+  w.call("scene.create", {{"name", "Pier"},
+                          {"place", json::array({{{"entry", "Mio"}, {"position", {0, 0, 0}}},
+                                                 {{"entry", "Chair"}, {"position", {60, 0, 0}}},
+                                                 {{"entry", "Harbour"}}})}});
+  w.call("shot.create", {{"scene", "Pier"}, {"name", "Wide"}});
+  auto r = w.engine->call("shot.render", {{"project", w.project}, {"shot", "Wide"}, {"width", 320}, {"height", 180}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  INFO((r ? r->dump() : r.error().message));
+  REQUIRE(r);
+  CHECK((*r)["width"] == 320);
+  CHECK(fs::is_regular_file(u8path((*r)["colour"].get<std::string>())));
+  CHECK(fs::is_regular_file(u8path((*r)["depth"].get<std::string>())));
+  const json *mio = nullptr, *chair = nullptr, *harbour = nullptr;
+  for (const json &p : (*r)["placements"])
+    (p["name"] == "Mio" ? mio : p["name"] == "Chair" ? chair : harbour) = &p;
+  REQUIRE(mio);
+  REQUIRE(chair);
+  REQUIRE(harbour);
+  // Mio stands where the camera looks (the default camera: 6 m in front, looking at the middle): in the middle of the frame,
+  // whole, about 6 m away.
+  CHECK((*mio)["in_frame"] == true);
+  CHECK((*mio)["cut_by_edge"] == false);
+  const json box = (*mio)["box"];
+  CHECK(std::abs((box[0].get<double>() + box[2].get<double>()) / 2 - 0.5) < 0.02);
+  CHECK((*mio)["covers"].get<double>() > 0.01);
+  CHECK(std::abs((*mio)["distance_m"].get<double>() - 5.85) < 0.3);
+  CHECK(fs::is_regular_file(u8path((*mio)["mask"].get<std::string>())));
+  CHECK((*chair)["in_frame"] == false); // 60 m to the side
+  CHECK((*harbour)["not_drawn"] == "no 3D model");
+  // A longer lens: Mio covers more of the frame.
+  w.call("shot.update", {{"shot", "Wide"}, {"camera", {{"lens_mm", 85}}}});
+  const json tele = w.call("shot.render", {{"shot", "Wide"}, {"width", 320}, {"height", 180}});
+  for (const json &p : tele["placements"])
+    if (p["name"] == "Mio")
+      CHECK(p["covers"].get<double>() > (*mio)["covers"].get<double>() * 4.0);
+  CHECK(w.fails("shot.render", {{"shot", "Nope"}}).code == atm::ErrorCode::UnknownId);
 }

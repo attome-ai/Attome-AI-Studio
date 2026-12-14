@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include "atm/base/profiler.hpp"
+#include "atm/gen/world.hpp"
 #include "uidriver.hpp"
 #include "viewport.hpp"
 
@@ -72,7 +73,7 @@ void eye_of(const Orbit &o, float position[3], float target[3]) {
 
 float App::shot_fov_y(double lens_mm) const {
   const double aspect = double(std::max(1, canvas_w_)) / double(std::max(1, canvas_h_));
-  return float(2.0 * std::atan(18.0 / (std::max(1.0, lens_mm) * aspect))); // 36 mm across the frame's width
+  return float(atm::gen::lens_fov_y(lens_mm, aspect)); // as shot.render sees it
 }
 
 void App::draw_shot_workspace() {
@@ -164,6 +165,96 @@ void App::shot_camera_from_view() {
     return;
   shot_set_camera({{"position", {r3(position[0]), r3(position[1]), r3(position[2])}}, {"target", {r3(target[0]), r3(target[1]), r3(target[2])}}});
   say("The shot's camera is where the free view was.", false, true);
+}
+
+std::string App::shot_guides_stamp(const json &scene, const json &shot) const {
+  json what = {shot.value("camera", json::object()), scene.value("placements", json::object()), scene.value("set", json()), canvas_w_, canvas_h_};
+  const json &cast = object_in(doc_, "cast"); // a model or its size changed in the cast
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p)
+    what.push_back(object_in(cast, p->value("entry", std::string()).c_str()).value("model", json()));
+  return what.dump();
+}
+
+void App::shot_render_guides() {
+  if (selected_shot_.empty())
+    return;
+  const json &scene = object_in(object_in(doc_, "scenes"), shot_scene_.c_str());
+  const json &shot = object_in(object_in(scene, "shots"), selected_shot_.c_str());
+  json made;
+  if (!rpc("shot.render", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, made))
+    return;
+  for (const char *key : {"colour", "depth"}) { // the files are written over: read them again
+    const std::string path = made.value(key, std::string());
+    thumbs_.forget(path);
+    if (const auto tex = thumb_tex_.find(Thumbs::large_key(path)); tex != thumb_tex_.end()) {
+      if (tex->second)
+        SDL_DestroyTexture(tex->second);
+      thumb_tex_.erase(tex);
+    }
+  }
+  shot_guides_[selected_shot_] = {made, shot_guides_stamp(scene, shot)};
+  int seen = 0, total = 0;
+  for (const json &p : made.value("placements", json::array())) {
+    ++total;
+    seen += p.value("in_frame", false) ? 1 : 0;
+  }
+  say("Drew the guides of \"" + shot.value("name", selected_shot_) + "\": " + std::to_string(seen) + " of " + std::to_string(total) +
+          " placed in the frame.",
+      false, false);
+}
+
+// The guides of the selected shot: the button that draws them, the colour and depth pictures, who is in the frame.
+void App::draw_shot_guides(const json &scene, const json &shot) {
+  ImGui::PushFont(g_fonts.bold, 13.0f);
+  ImGui::TextUnformatted("Guides");
+  ImGui::PopFont();
+  const auto found = shot_guides_.find(selected_shot_);
+  const bool have = found != shot_guides_.end();
+  const bool stale = have && found->second.stamp != shot_guides_stamp(scene, shot);
+  if (soft_button("shot_render_guides", have ? "Draw the guides again" : "Draw the guides", ImVec2(0.0f, 28.0f), true, !have || stale))
+    pending_ = [this] { shot_render_guides(); };
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Draw what this shot's camera sees: the colours, the depth and where each placed entry is. A first frame is made from these.");
+  if (!have) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::fg3), "The pictures a first frame and the video are made from, drawn from the shot's camera.");
+    ImGui::PopTextWrapPos();
+    return;
+  }
+  if (stale)
+    ImGui::TextColored(hexv(look::accent2), "The shot has changed since: draw them again.");
+  const json &g = found->second.result;
+  const float w = ImGui::GetContentRegionAvail().x, gap = 6.0f, each = (w - gap) * 0.5f;
+  const float h = each * float(g.value("height", 9)) / float(std::max(1, g.value("width", 16)));
+  const auto picture = [&](const char *key, const char *mark, const char *label) {
+    const std::string path = g.value(key, std::string());
+    thumbs_.request_large(path);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(mark, ImVec2(each, h + 18.0f));
+    ui_mark(std::string("shot_guide:") + key);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (const auto tex = thumb_tex_.find(Thumbs::large_key(path)); tex != thumb_tex_.end() && tex->second)
+      draw_texture(dl, tex->second, at, ImVec2(at.x + each, at.y + h), false, 4.0f);
+    else
+      dl->AddRectFilled(at, ImVec2(at.x + each, at.y + h), hex(look::raised), 4.0f);
+    dl->AddText(ImVec2(at.x, at.y + h + 3.0f), hex(look::fg3), label);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", path.c_str());
+  };
+  picture("colour", "##guide_colour", "Colour");
+  ImGui::SameLine(0.0f, gap);
+  picture("depth", "##guide_depth", "Depth (near is light)");
+  for (const json &p : g.value("placements", json::array())) {
+    char line[160];
+    if (p.contains("not_drawn"))
+      std::snprintf(line, sizeof line, "%s: not drawn (%s)", p.value("name", std::string()).c_str(), p.value("not_drawn", std::string()).c_str());
+    else if (!p.value("in_frame", false))
+      std::snprintf(line, sizeof line, "%s: not in the frame", p.value("name", std::string()).c_str());
+    else
+      std::snprintf(line, sizeof line, "%s: %.0f%% of the frame, %.1f m%s", p.value("name", std::string()).c_str(), p.value("covers", 0.0) * 100.0,
+                    p.value("distance_m", 0.0), p.value("cut_by_edge", false) ? ", cut by the edge" : "");
+    ImGui::TextColored(hexv(p.value("in_frame", false) ? look::fg2 : look::fg3), "%s", line);
+  }
 }
 
 // ---- the Shots panel: each scene and its shots -------------------------------------------------------------------------------------
@@ -591,6 +682,8 @@ void App::draw_shot_properties() {
     ImGui::SetTooltip("Put the camera where the free view (the Free button over the picture) looks from");
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   ImGui::TextColored(hexv(look::fg2), "Frame %d x %d (the Sequence)", canvas_w_, canvas_h_);
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  draw_shot_guides(scene, shot);
   ImGui::Dummy(ImVec2(0.0f, 10.0f));
   if (soft_button("shot_delete", "Delete the shot", ImVec2(0.0f, 28.0f)))
     pending_ = [this] {

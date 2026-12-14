@@ -36,6 +36,11 @@ void Thumbs::request_strip(const std::string &path) { push(1, path); }
 void Thumbs::request_peaks(const std::string &path) { push(2, path); }
 void Thumbs::request_beats(const std::string &path) { push(3, path); }
 void Thumbs::request_large(const std::string &path) { push(4, path); }
+void Thumbs::forget(const std::string &path) {
+  std::lock_guard lock(mutex_);
+  seen_.erase("0:" + path);
+  seen_.erase("4:" + path);
+}
 
 std::vector<std::pair<std::string, Thumb>> Thumbs::take() {
   std::lock_guard lock(mutex_);

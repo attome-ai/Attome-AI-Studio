@@ -50,6 +50,8 @@ public:
   // A picture file at up to 1600 x 1600, for a large view; take() gives it under large_key(path).
   void request_large(const std::string &path);
   static std::string large_key(const std::string &path) { return "large|" + path; }
+  // The file has changed: the next request reads it again.
+  void forget(const std::string &path);
   // Moves finished work out; the caller turns it into textures.
   std::vector<std::pair<std::string, Thumb>> take();
   std::vector<std::pair<std::string, Strip>> take_strips();

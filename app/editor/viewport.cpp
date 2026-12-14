@@ -87,13 +87,15 @@ struct SceneView::Placed {
   Vec3 anchor;             // where that point stands
   float turn = 0.0f;       // radians around up
   std::array<Vec3, 2> box; // upright, unscaled
+  std::array<Vec3, 2> file_box; // as the file has it
+  bool up_z = false;
   float scale = 1.0f;
   bool pickable = true;
   std::array<float, 4> colour{};
 
   // Where it stands, turned and sized: the handle's matrix.
   static Mat4 frame_of(Vec3 at, float turn, float s) { return atm::gpu::translation(at) * atm::gpu::rotation_y(turn) * atm::gpu::scaling({s, s, s}); }
-  Mat4 model(Vec3 at, float turn_now, float s) const { return frame_of(at, turn_now, s) * atm::gpu::translation({-base.x, -base.y, -base.z}) * upright; }
+  Mat4 model(Vec3 at, float turn_now, float s) const { return atm::gpu::stand(file_box, up_z, at, turn_now, s); } // as shot.render draws it
   std::array<Vec3, 2> world(Vec3 at, float turn_now, float s) const {
     return transformed_bounds(frame_of(at, turn_now, s) * atm::gpu::translation({-base.x, -base.y, -base.z}), box);
   }
@@ -182,6 +184,8 @@ void SceneView::layout() {
     p.key = m.key;
     p.upright = item.up_z ? atm::gpu::rotation_x(-kPi / 2.0f) : Mat4{};
     p.box = transformed_bounds(p.upright, m.box);
+    p.file_box = m.box;
+    p.up_z = item.up_z;
     p.base = {(p.box[0].x + p.box[1].x) * 0.5f, p.box[0].y, (p.box[0].z + p.box[1].z) * 0.5f};
     p.scale = item.scale;
     p.colour = m.colour;

@@ -718,7 +718,15 @@ private:
   void shot_select(const std::string &scene, const std::string &shot);
   void shot_new(const std::string &scene);
   void shot_set_camera(json camera); // shot.update camera on the selected shot
-  void shot_camera_from_view();      // the selected shot's camera goes where the free view looks from
+  void shot_camera_from_view();
+  void shot_render_guides();
+  void draw_shot_guides(const json &scene, const json &shot);
+  std::string shot_guides_stamp(const json &scene, const json &shot) const; // what the guides were drawn from
+  struct ShotGuides {
+    json result;       // shot.render's answer
+    std::string stamp; // shot_guides_stamp when they were drawn
+  };
+  std::map<std::string, ShotGuides> shot_guides_; // by shot      // the selected shot's camera goes where the free view looks from
   float shot_fov_y(double lens_mm) const; // the vertical field of view of a lens on a full-frame camera, in the Sequence's frame shape
   unsigned shot_dock_ = 0;
   bool shot_layout_done_ = false, shots_focused_ = false, shot_view_focused_ = false;

@@ -737,6 +737,14 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
     {"shot.delete", "world", true, "Take a shot out of its scene.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"}},"required":["project","shot"]})",
      &Impl::shot_delete},
+    {"shot.render", "world", false,
+     "Draw a shot's guides from its camera, as the Shot workspace's Camera view shows it: colour.png (each model in its colours, plain light, "
+     "a grey ground), depth.png (near is light) and one mask per placement (white where it is seen), in <project>/.attome/guides/<shot>/, "
+     "written over each time. The answer lists each placement with how much of the frame it covers and its box in the frame (0..1), so you can "
+     "check who is in the shot and how big before generating. width and height: default the Sequence's frame.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
+         "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
+     &Impl::shot_render},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "
      "The clip keeps its own; its input values are not part of the copy. name: the library's name for it (default: the workflow's).",

@@ -58,6 +58,15 @@ MeshData box_mesh(Vec3 lo, Vec3 hi);
 // The smallest box holding a mesh's vertices ({0,0,0} twice for an empty one).
 std::array<Vec3, 2> bounds(const MeshData &mesh);
 
+// Where a model stands in a scene (the editor's viewport and the guides of a shot use the same): the file's axes turned so
+// that y is up (`up_z`: the file's up is +z), its bottom middle at `at`, turned by `turn` radians around up (0 faces +z)
+// and scaled by `scale` about that point. `file_bounds` is bounds() of the file's mesh.
+Mat4 stand(const std::array<Vec3, 2> &file_bounds, bool up_z, Vec3 at, float turn, float scale);
+// The camera of a shot: where it is, what it looks at, its vertical field of view (radians), as view and projection
+// for a picture of this aspect (width / height). Near and far follow the distance to the target (given back when asked).
+void shot_camera(Vec3 position, Vec3 target, float fov_y, float aspect, Mat4 &view, Mat4 &projection, float *near_m = nullptr,
+                 float *far_m = nullptr);
+
 // A glTF 2.0 file (.glb, or .gltf with its buffers inside as data: URIs or beside it) as one mesh: every triangle of the
 // default scene with its nodes' transforms applied, in the file's units and axes (glTF: metres, y up). Textures, skins
 // and animation are not read; `color` is the first material's base colour (linear), a light grey when there is none.
