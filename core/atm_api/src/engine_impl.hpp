@@ -484,6 +484,16 @@ struct Engine::Impl {
   Result<json> character_delete(const json &params);
   Result<json> character_use(const json &params);
   Result<json> character_unuse(const json &params);
+  Result<json> scene_list(const json &params);
+  Result<json> scene_get(const json &params);
+  Result<json> scene_create(const json &params);
+  Result<json> scene_update(const json &params);
+  Result<json> scene_delete(const json &params);
+  Result<json> shot_list(const json &params);
+  Result<json> shot_get(const json &params);
+  Result<json> shot_create(const json &params);
+  Result<json> shot_update(const json &params);
+  Result<json> shot_delete(const json &params);
   Result<json> gen_save_to_library(const json &params);
   Result<json> gen_reset_clip(const json &params);
   Result<json> gen_save_preset(const json &params);

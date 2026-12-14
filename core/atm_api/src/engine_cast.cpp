@@ -398,8 +398,24 @@ Result<json> Engine::Impl::character_delete(const json &params) {
   if (id.empty())
     return no_such(*who);
   const std::string name = cast[id].value("name", id);
+  // Where it stands in a scene, and a scene it is the set of, go in the same edit: one Undo brings all of it back.
+  json ops = json::array();
+  json scenes = pr->doc.root().value("scenes", json::object());
+  if (!scenes.is_object())
+    scenes = json::object();
+  for (auto s = scenes.begin(); s != scenes.end(); ++s) {
+    if (!s->is_object())
+      continue;
+    if (s->value("set", json()) == id)
+      ops.push_back({{"op", "remove"}, {"path", s.key() + "/set"}});
+    const json placements = s->value("placements", json::object());
+    for (auto p = placements.begin(); placements.is_object() && p != placements.end(); ++p)
+      if (p->is_object() && p->value("entry", std::string()) == id)
+        ops.push_back({{"op", "remove"}, {"path", p.key()}});
+  }
+  ops.push_back({{"op", "remove"}, {"path", id}});
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
-                                       {"patch", {{"ops", json::array({{{"op", "remove"}, {"path", id}}})}, {"label", "Remove " + name + " from the cast"}}}}));
+                                       {"patch", {{"ops", std::move(ops)}, {"label", "Remove " + name + " from the cast"}}}}));
   return json{{"removed", id}, {"name", name}, {"revision", applied["revision"]}};
 }
 

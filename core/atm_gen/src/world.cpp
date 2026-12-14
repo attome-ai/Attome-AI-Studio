@@ -1,0 +1,164 @@
+#include "atm/gen/world.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <map>
+
+namespace atm::gen {
+namespace {
+
+std::string text_at(const json &owner, const char *key) {
+  const auto it = owner.is_object() ? owner.find(key) : owner.end();
+  return owner.is_object() && it != owner.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+std::string lowered(std::string_view text) {
+  std::string out(text);
+  std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  return out;
+}
+
+bool is_point(const json &v) {
+  if (!v.is_array() || v.size() != 3)
+    return false;
+  for (const json &n : v)
+    if (!n.is_number() || !std::isfinite(n.get<double>()))
+      return false;
+  return true;
+}
+
+const json &object_at(const json &owner, const char *key) {
+  static const json none = json::object();
+  const auto it = owner.is_object() ? owner.find(key) : owner.end();
+  return owner.is_object() && it != owner.end() && it->is_object() ? *it : none;
+}
+
+} // namespace
+
+std::string scene_id(const json &scenes, std::string_view id_or_name) {
+  if (!scenes.is_object() || id_or_name.empty())
+    return {};
+  if (const auto it = scenes.find(std::string(id_or_name)); it != scenes.end() && it->is_object())
+    return it.key();
+  const std::string wanted = lowered(id_or_name);
+  for (auto it = scenes.begin(); it != scenes.end(); ++it)
+    if (it->is_object() && lowered(text_at(*it, "name")) == wanted)
+      return it.key();
+  return {};
+}
+
+ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_view scene, bool *ambiguous) {
+  if (ambiguous)
+    *ambiguous = false;
+  if (!scenes.is_object() || id_or_name.empty())
+    return {};
+  const std::string only = scene.empty() ? std::string() : scene_id(scenes, scene);
+  if (!scene.empty() && only.empty())
+    return {};
+  const std::string key(id_or_name), wanted = lowered(id_or_name);
+  ShotRef by_name;
+  int named = 0;
+  for (auto s = scenes.begin(); s != scenes.end(); ++s) {
+    if (!s->is_object() || (!only.empty() && s.key() != only))
+      continue;
+    const json &shots = object_at(*s, "shots");
+    if (const auto it = shots.find(key); it != shots.end() && it->is_object())
+      return {s.key(), key};
+    for (auto it = shots.begin(); it != shots.end(); ++it)
+      if (it->is_object() && lowered(text_at(*it, "name")) == wanted) {
+        if (named++ == 0)
+          by_name = {s.key(), it.key()};
+      }
+  }
+  if (named > 1) {
+    if (ambiguous)
+      *ambiguous = true;
+    return {};
+  }
+  return by_name;
+}
+
+json default_camera() {
+  return {{"position", {0.0, 1.6, 6.0}}, {"target", {0.0, 1.2, 0.0}}, {"lens_mm", kDefaultLensMm}};
+}
+
+void check_world(const json &scenes, const json &cast, std::vector<Problem> &out) {
+  if (!scenes.is_object())
+    return;
+  const auto in_cast = [&](const json &v) -> const json * {
+    if (!v.is_string() || !cast.is_object())
+      return nullptr;
+    const auto it = cast.find(v.get<std::string>());
+    return it != cast.end() && it->is_object() ? &*it : nullptr;
+  };
+  std::map<std::string, std::string> scene_names; // lowered name -> the first scene that has it
+  for (auto s = scenes.begin(); s != scenes.end(); ++s) {
+    const auto add = [&](const std::string &path, const std::string &target, std::string message, std::string hint) {
+      out.push_back(Problem{"G_WORLD", path, target, std::move(message), std::move(hint)});
+    };
+    const std::string &sid = s.key();
+    if (!s->is_object()) {
+      add(sid, sid, "The scene " + sid + " must be an object.", "Give it a name.");
+      continue;
+    }
+    const std::string name = text_at(*s, "name");
+    if (name.empty())
+      add(sid + "/name", sid, "The scene " + sid + " has no name.", "Give it a name: it is how the editor and agents ask for it.");
+    else if (const auto [first, fresh] = scene_names.emplace(lowered(name), sid); !fresh)
+      add(sid + "/name", sid, "Two scenes are named \"" + name + "\": " + first->second + " and " + sid + ".", "Give each its own name.");
+    if (const auto set = s->find("set"); set != s->end() && !set->is_null()) {
+      const json *entry = in_cast(*set);
+      if (!entry)
+        add(sid + "/set", sid, "The set of the scene \"" + name + "\" is not an entry of the cast.",
+            "Name a location of the cast (character.list kind location), or take the set away.");
+      else if (text_at(*entry, "kind") != "location")
+        add(sid + "/set", sid, "The set of the scene \"" + name + "\" is " + text_at(*entry, "name") + ", which is not a location.",
+            "Use an entry of the kind location; a person or a thing is placed in the scene instead.");
+    }
+    for (auto p = object_at(*s, "placements").begin(); p != object_at(*s, "placements").end(); ++p) {
+      const std::string &pid = p.key();
+      if (!p->is_object()) {
+        add(pid, pid, "The placement " + pid + " must be an object.", "Write {\"entry\": \"chr_…\", \"position\": [0, 0, 0], \"turn\": 0}.");
+        continue;
+      }
+      if (!in_cast(p->value("entry", json())))
+        add(pid + "/entry", pid, "A placement in the scene \"" + name + "\" stands for something that is not in the cast.",
+            "Name an entry of the cast (chr_…), or take the placement away.");
+      if (const auto pos = p->find("position"); pos != p->end() && !is_point(*pos))
+        add(pid + "/position", pid, "The position of " + pid + " must be three numbers, x, y and z in metres.", "Write [0, 0, 0] for the middle of the scene.");
+      if (const auto turn = p->find("turn"); turn != p->end() && (!turn->is_number() || !std::isfinite(turn->get<double>())))
+        add(pid + "/turn", pid, "The turn of " + pid + " must be a number of degrees.", "0 faces +z; 90 faces +x.");
+    }
+    std::map<std::string, std::string> shot_names;
+    for (auto h = object_at(*s, "shots").begin(); h != object_at(*s, "shots").end(); ++h) {
+      const std::string &hid = h.key();
+      if (!h->is_object()) {
+        add(hid, hid, "The shot " + hid + " must be an object.", "Give it a name and a camera.");
+        continue;
+      }
+      const std::string shot = text_at(*h, "name");
+      if (shot.empty())
+        add(hid + "/name", hid, "The shot " + hid + " has no name.", "Give it a name, such as \"Wide\" or \"Close on Mio\".");
+      else if (const auto [first, fresh] = shot_names.emplace(lowered(shot), hid); !fresh)
+        add(hid + "/name", hid, "Two shots of the scene \"" + name + "\" are named \"" + shot + "\": " + first->second + " and " + hid + ".",
+            "Give each shot of a scene its own name.");
+      const auto cam = h->find("camera");
+      if (cam == h->end() || !cam->is_object()) {
+        add(hid + "/camera", hid, "The shot \"" + shot + "\" has no camera.", "Write {\"position\": [0, 1.6, 6], \"target\": [0, 1.2, 0], \"lens_mm\": 35}.");
+        continue;
+      }
+      const json position = cam->value("position", json()), target = cam->value("target", json());
+      if (!is_point(position) || !is_point(target))
+        add(hid + "/camera", hid, "The camera of the shot \"" + shot + "\" needs a position and a target, three numbers each.",
+            "Write {\"position\": [0, 1.6, 6], \"target\": [0, 1.2, 0]}: where it is and what it looks at, in metres.");
+      else if (position == target)
+        add(hid + "/camera/target", hid, "The camera of the shot \"" + shot + "\" looks at the place it stands on.", "Put the target away from the position.");
+      if (const auto lens = cam->find("lens_mm"); lens != cam->end() &&
+          (!lens->is_number() || !std::isfinite(lens->get<double>()) || lens->get<double>() < kMinLensMm || lens->get<double>() > kMaxLensMm))
+        add(hid + "/camera/lens_mm", hid, "The lens of the shot \"" + shot + "\" must be 4 to 1200 mm.", "35 is a normal view, 85 a portrait, 18 a wide one.");
+    }
+  }
+}
+
+} // namespace atm::gen

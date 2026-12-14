@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built 2026-12-14; Step 3 is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built 2026-12-14; 3b is next.
 
 ## The idea
 
@@ -106,10 +106,44 @@ Viewport (`app/editor/viewport.cpp`, new):
   checks the viewport: the model stands at 1.70 m, a click selects, the ground deselects, the scale handle drag is
   saved.
 
-## Later (plan after Step 2 works)
+## Step 3: scenes, placements and shots
 
-- Step 3: scenes and shots as data: placements of cast entries in a set, a camera with lens and path per shot; a Shot
-  workspace (viewport blocking, camera view, shot list).
+Agreed 2026-12-14: a **scene** holds the blocking (who and what stands where, facing which way, in which set); a
+**shot** is a camera on a scene. Every shot of a scene shows the same blocking, which is what keeps cuts consistent and
+what Step 4's first proof needs. Size stays on the cast entry (its model's scale), the same in every scene. One still
+camera per shot for now; a camera path comes later.
+
+- 3a: the data and Tools (engine only).
+- 3b: World blocks a scene: a Scenes section in the Outliner; with no scene chosen the viewport shows the lineup of the
+  cast as now; with one chosen, the set and the placements. The handle gets Move and Turn (around up) besides Scale,
+  chosen with W / E / R (as Unity, Unreal and Godot) and a small toolbar; letting go saves through scene.update.
+- 3c: a Shot workspace: shots by scene on the left, the viewport in the middle with a free view and a Camera view (through
+  the shot's camera, in the Sequence's frame shape), the shot's lens and camera on the right; the camera drawn as a
+  frustum in the free view and moved with the handle; "Camera from view". ux_shot.ps1 checks it.
+
+### Step 3a: as built
+
+- Project format (`core/atm_gen/include/atm/gen/world.hpp`): `"scenes": {"scn_…": {name, set?: chr_ (a location),
+  placements: {"plc_…": {entry: chr_, position: [x, y, z], turn: degrees}}, shots: {"sht_…": {name, camera: {position,
+  target, lens_mm}}}, shot_order}}` and `"scene_order"` at the root. Metres, y up as in glTF, turn around up with 0
+  facing +z. Placements have IDs of their own, so one entry can stand in a scene twice (two chairs). Shots live inside
+  their scene: a shot cannot point at a scene that is not there. New collections in `atm_doc` (scenes and shots
+  ordered); new projects start with empty `scenes` and `scene_order`.
+- Rule G_WORLD (`gen::check_world`), run by every patch that touches a scene, placement, shot or cast entry and by
+  full validation: names (unique scenes; unique shots within a scene), set is a location of the cast, a placement's
+  entry is in the cast, position three numbers, turn a number, camera with position and target apart, lens 4 to 1200 mm.
+  `scene_order` and `shot_order` are checked like the other order arrays.
+- Tools (group "world", `core/atm_api/src/engine_world.cpp`): `scene.list/get/create/update/delete`,
+  `shot.list/get/create/update/delete`. scene.update does name, set, place, move and unplace in one edit; an entry placed
+  without a position stands in a row along x, 1 m apart. shot.create without a camera gets the default (1.6 m high, 6 m
+  out on +z, looking at 1.2 m, 35 mm) and lays a partial camera over it; shot names are found within a scene, or
+  across the project when only one shot has the name.
+- `character.delete` now also takes the entry's placements and any set it is, in the same edit (one Undo restores all);
+  removing a placed entry by hand with project.patch is refused by G_WORLD.
+- Tests: `core/atm_api/tests/world_tests.cpp` (`[world]`): scenes, placements, order, undo; shots, default and partial
+  cameras, names across scenes; the cast cascade; hand-written mistakes refused.
+
+## Later (plan after Step 3 works)
 - Step 4: guides into generation: render depth/outline/pose from a shot, feed the gen workflow, takes land on the
   timeline. First proof: the same character in two shots from different angles.
 - Step 5: an Agent panel docked in every workspace, using the same Tools.

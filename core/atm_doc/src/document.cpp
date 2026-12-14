@@ -27,6 +27,7 @@ constexpr CollectionInfo kCollections[] = {
     {"skills", "skl", false}, // how-to guides for agents kept by the project (atm_skills holds the built-in ones)
     {"transcripts", "trs", false}, // what a media file says, word by word, in the file's own time (asr.transcribe keeps one for each file)
     {"cast", "chr", false}, // the people, places and things that must look and sound the same in every clip (atm_gen cast.hpp)
+    {"scenes", "scn", true}, {"placements", "plc", false}, {"shots", "sht", true}, // the World: blocking and cameras (atm_gen world.hpp)
 };
 
 const CollectionInfo *collection_info(std::string_view name) {
@@ -261,6 +262,8 @@ json new_project(std::string_view name, FrameRate rate, int width, int height) {
             {"tempo_map", nullptr}}},
           {"variables", json::object()},
           {"cast", json::object()},
+          {"scenes", json::object()},
+          {"scene_order", json::array()},
           {"bindings", json::object()},
           {"sequences", {{seq, std::move(sequence)}}},
           {"sequence_order", json::array({seq})},

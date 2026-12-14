@@ -1,0 +1,425 @@
+// The World of a project (atm_gen world.hpp): the Tools that make, change and remove scenes (where the entries of the cast
+// stand) and shots (a camera on a scene). Every change is one project edit, so Undo takes it back.
+#include <cmath>
+
+#include "atm/gen/cast.hpp"
+#include "atm/gen/world.hpp"
+#include "engine_impl.hpp"
+
+namespace atm::api {
+namespace {
+
+const json &object_at(const json &owner, const char *key) {
+  static const json none = json::object();
+  const auto it = owner.is_object() ? owner.find(key) : owner.end();
+  return owner.is_object() && it != owner.end() && it->is_object() ? *it : none;
+}
+
+bool is_point(const json &v) {
+  if (!v.is_array() || v.size() != 3)
+    return false;
+  for (const json &n : v)
+    if (!n.is_number() || !std::isfinite(n.get<double>()))
+      return false;
+  return true;
+}
+
+bool is_degrees(const json &v) { return v.is_number() && std::isfinite(v.get<double>()); }
+
+tl::unexpected<Error> world_error(std::string message, std::string hint) {
+  return fail(ErrorCode::InvalidArgument, "G_WORLD", std::move(message), {}, std::move(hint));
+}
+
+tl::unexpected<Error> no_scene(const std::string &who) {
+  return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + who + "\" is not a scene of the project.", {}, "See the scenes with scene.list, or make one with scene.create.");
+}
+
+// A scene as the Tools give it: its placements with the name and kind of what they stand for, its shots in their order.
+json listed_scene(const std::string &id, const json &scene, const json &cast) {
+  const auto entry_of = [&](const std::string &chr) -> const json & {
+    return object_at(cast, chr.c_str());
+  };
+  json set = nullptr;
+  if (const std::string sid = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string(); !sid.empty())
+    set = {{"id", sid}, {"name", entry_of(sid).value("name", std::string())}};
+  json placements = json::array();
+  for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
+    const std::string chr = p->value("entry", std::string());
+    placements.push_back({{"id", p.key()},
+                          {"entry", chr},
+                          {"name", entry_of(chr).value("name", std::string())},
+                          {"kind", entry_of(chr).value("kind", std::string("character"))},
+                          {"position", p->value("position", json::array({0.0, 0.0, 0.0}))},
+                          {"turn", p->value("turn", 0.0)}});
+  }
+  json shots = json::array();
+  const json &all = object_at(scene, "shots");
+  for (const json &sid : scene.value("shot_order", json::array()))
+    if (sid.is_string() && all.contains(sid.get<std::string>())) {
+      const json &shot = all[sid.get<std::string>()];
+      shots.push_back({{"id", sid}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())}});
+    }
+  return {{"id", id}, {"name", scene.value("name", std::string())}, {"set", std::move(set)}, {"placements", std::move(placements)}, {"shots", std::move(shots)}};
+}
+
+// The set a scene names: a location of the cast, by name or ID. Empty for null.
+Result<std::string> set_of(const json &cast, const json &given) {
+  if (given.is_null())
+    return std::string();
+  if (!given.is_string())
+    return bad_param("set", "must be the name or ID of a location of the cast, or null");
+  const std::string id = gen::cast_id(cast, given.get<std::string>());
+  if (id.empty())
+    return world_error("\"" + given.get<std::string>() + "\" is not in the cast.", "Add the place with character.create kind location, then name it as the set.");
+  if (cast[id].value("kind", std::string("character")) != "location")
+    return world_error(cast[id].value("name", id) + " is not a location, so it cannot be the set of a scene.",
+                       "Give a cast entry of the kind location; people and things are placed with place.");
+  return id;
+}
+
+// One placement to add: {entry, position?, turn?}. `slot` places one without a position: in a row along x, 1 m apart.
+Result<json> placement_of(const json &cast, const json &given, double slot) {
+  const json &e = given.is_object() ? given.value("entry", json()) : given;
+  if (!e.is_string())
+    return bad_param("place", "items must be {entry, position?, turn?}, entry the name or ID of a cast entry");
+  const std::string id = gen::cast_id(cast, e.get<std::string>());
+  if (id.empty())
+    return world_error("\"" + e.get<std::string>() + "\" is not in the cast.", "See who is there with character.list, or add it with character.create.");
+  json p = {{"entry", id}, {"position", json::array({slot, 0.0, 0.0})}, {"turn", 0.0}};
+  if (given.is_object()) {
+    if (given.contains("position")) {
+      if (!is_point(given["position"]))
+        return bad_param("position", "must be three numbers, x, y and z in metres");
+      p["position"] = given["position"];
+    }
+    if (given.contains("turn")) {
+      if (!is_degrees(given["turn"]))
+        return bad_param("turn", "must be a number of degrees");
+      p["turn"] = given["turn"];
+    }
+  }
+  return p;
+}
+
+// A camera from what was given over what there is: position, target, lens_mm.
+Result<json> camera_of(json camera, const json &given) {
+  if (given.is_null())
+    return camera;
+  if (!given.is_object())
+    return bad_param("camera", "must be {position?, target?, lens_mm?}");
+  for (const char *key : {"position", "target"})
+    if (given.contains(key)) {
+      if (!is_point(given[key]))
+        return bad_param(key, "must be three numbers, x, y and z in metres");
+      camera[key] = given[key];
+    }
+  if (given.contains("lens_mm")) {
+    const json &lens = given["lens_mm"];
+    if (!lens.is_number() || !std::isfinite(lens.get<double>()) || lens.get<double>() < gen::kMinLensMm || lens.get<double>() > gen::kMaxLensMm)
+      return bad_param("lens_mm", "must be a number from 4 to 1200");
+    camera["lens_mm"] = lens;
+  }
+  if (camera.value("position", json()) == camera.value("target", json()))
+    return world_error("The camera would look at the place it stands on.", "Put the target away from the position.");
+  return camera;
+}
+
+// "add" for a field the object does not have, else "replace".
+json set_field(const std::string &path, const json &owner, const char *key, json value) {
+  return {{"op", owner.contains(key) ? "replace" : "add"}, {"path", path + "/" + key}, {"value", std::move(value)}};
+}
+
+// The shot a call names: params.shot (an ID, or a name) within params.scene when given.
+Result<gen::ShotRef> shot_ref(const json &root, const json &params) {
+  ATM_TRY(const std::string *who, string_param(params, "shot"));
+  const json &scenes = object_at(root, "scenes");
+  const std::string scene = params.value("scene", std::string());
+  bool ambiguous = false;
+  gen::ShotRef ref = gen::find_shot(scenes, *who, scene, &ambiguous);
+  if (ambiguous)
+    return world_error("Several shots are named \"" + *who + "\".", "Give the shot's sht_ ID, or the scene it is in.");
+  if (ref.shot.empty())
+    return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + *who + "\" is not a shot" + (scene.empty() ? "" : " of the scene " + scene) + ".", {},
+                "See the shots with shot.list, or make one with shot.create.");
+  return ref;
+}
+
+} // namespace
+
+  // scene.list {project}: every scene in order, with its placements and shots.
+Result<json> Engine::Impl::scene_list(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  const json &root = pr->doc.root();
+  const json &scenes = object_at(root, "scenes"), &cast = object_at(root, "cast");
+  json out = json::array();
+  for (const json &id : root.value("scene_order", json::array()))
+    if (id.is_string() && scenes.contains(id.get<std::string>()))
+      out.push_back(listed_scene(id.get<std::string>(), scenes[id.get<std::string>()], cast));
+  return json{{"scenes", std::move(out)}};
+}
+
+  // scene.get {project, scene}: one scene, by its ID or name.
+Result<json> Engine::Impl::scene_get(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(const std::string *who, string_param(params, "scene"));
+  const json &root = pr->doc.root();
+  const std::string id = gen::scene_id(object_at(root, "scenes"), *who);
+  if (id.empty())
+    return no_scene(*who);
+  return listed_scene(id, object_at(root, "scenes")[id], object_at(root, "cast"));
+}
+
+  // scene.create {project, name, set?, place?: [{entry, position?, turn?}]}: a new scene, last in the order.
+Result<json> Engine::Impl::scene_create(const json &params) {
+  ATM_PROFILE_SCOPE("api.scene_create");
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(const std::string *name, string_param(params, "name"));
+  if (name->empty())
+    return bad_param("name", "must not be empty");
+  const json &root = pr->doc.root();
+  const json &cast = object_at(root, "cast");
+  if (!gen::scene_id(object_at(root, "scenes"), *name).empty())
+    return world_error("The project already has a scene named \"" + *name + "\".", "Change it with scene.update, or pick another name.");
+  json scene = {{"name", *name}, {"placements", json::object()}, {"shots", json::object()}, {"shot_order", json::array()}};
+  if (params.contains("set")) {
+    ATM_TRY(std::string set, set_of(cast, params["set"]));
+    if (!set.empty())
+      scene["set"] = set;
+  }
+  json ops = json::array({{{"op", "add"}, {"path", root.value("id", std::string()) + "/scenes/$new:s"}, {"value", std::move(scene)}}});
+  if (params.contains("place")) {
+    if (!params["place"].is_array())
+      return bad_param("place", "must be a list of {entry, position?, turn?}");
+    const json &place = params["place"];
+    for (size_t i = 0; i < place.size(); ++i) {
+      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0));
+      ops.push_back({{"op", "add"}, {"path", "$new:s/placements/$new:p" + std::to_string(i)}, {"value", std::move(p)}});
+    }
+  }
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", std::move(ops)}, {"label", "Add the scene " + *name}}}}));
+  const std::string id = applied["id_map"].value("$new:s", std::string());
+  json out = listed_scene(id, object_at(pr->doc.root(), "scenes")[id], object_at(pr->doc.root(), "cast"));
+  out["revision"] = applied["revision"];
+  return out;
+}
+
+  // scene.update {project, scene, name?, set?, place?, move?, unplace?}: one edit. place adds placements ({entry, position?, turn?});
+  // move changes them ({placement, position?, turn?}); unplace takes them out (a plc_ ID, or an entry: all of its placements).
+Result<json> Engine::Impl::scene_update(const json &params) {
+  ATM_PROFILE_SCOPE("api.scene_update");
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(const std::string *who, string_param(params, "scene"));
+  const json &root = pr->doc.root();
+  const json &scenes = object_at(root, "scenes"), &cast = object_at(root, "cast");
+  const std::string id = gen::scene_id(scenes, *who);
+  if (id.empty())
+    return no_scene(*who);
+  const json &scene = scenes[id];
+  const json &placements = object_at(scene, "placements");
+  json ops = json::array();
+  if (params.contains("name")) {
+    if (!params["name"].is_string() || params["name"].get<std::string>().empty())
+      return bad_param("name", "must be a text that is not empty");
+    const std::string other = gen::scene_id(scenes, params["name"].get<std::string>());
+    if (!other.empty() && other != id)
+      return world_error("The project already has a scene named \"" + params["name"].get<std::string>() + "\".", "Pick another name.");
+    ops.push_back(set_field(id, scene, "name", params["name"]));
+  }
+  if (params.contains("set")) {
+    ATM_TRY(std::string set, set_of(cast, params["set"]));
+    if (!set.empty())
+      ops.push_back(set_field(id, scene, "set", set));
+    else if (scene.contains("set"))
+      ops.push_back({{"op", "remove"}, {"path", id + "/set"}});
+  }
+  if (params.contains("unplace")) {
+    if (!params["unplace"].is_array())
+      return bad_param("unplace", "must be a list of placement IDs or cast entries");
+    for (const json &u : params["unplace"]) {
+      if (!u.is_string())
+        return bad_param("unplace", "must be a list of placement IDs or cast entries");
+      const std::string what = u.get<std::string>();
+      size_t taken = 0;
+      if (placements.contains(what)) {
+        ops.push_back({{"op", "remove"}, {"path", what}});
+        ++taken;
+      } else if (const std::string chr = gen::cast_id(cast, what); !chr.empty()) {
+        for (auto p = placements.begin(); p != placements.end(); ++p)
+          if (p->value("entry", std::string()) == chr) {
+            ops.push_back({{"op", "remove"}, {"path", p.key()}});
+            ++taken;
+          }
+      }
+      if (taken == 0)
+        return world_error("\"" + what + "\" is not placed in the scene " + scene.value("name", id) + ".", "See its placements with scene.get.");
+    }
+  }
+  if (params.contains("move")) {
+    if (!params["move"].is_array())
+      return bad_param("move", "must be a list of {placement, position?, turn?}");
+    for (const json &m : params["move"]) {
+      const std::string pid = m.is_object() ? m.value("placement", std::string()) : std::string();
+      if (!placements.contains(pid))
+        return world_error("\"" + pid + "\" is not a placement of the scene " + scene.value("name", id) + ".", "Give a plc_ ID from scene.get.");
+      const json &p = placements[pid];
+      if (m.contains("position")) {
+        if (!is_point(m["position"]))
+          return bad_param("position", "must be three numbers, x, y and z in metres");
+        ops.push_back(set_field(pid, p, "position", m["position"]));
+      }
+      if (m.contains("turn")) {
+        if (!is_degrees(m["turn"]))
+          return bad_param("turn", "must be a number of degrees");
+        ops.push_back(set_field(pid, p, "turn", m["turn"]));
+      }
+    }
+  }
+  if (params.contains("place")) {
+    if (!params["place"].is_array())
+      return bad_param("place", "must be a list of {entry, position?, turn?}");
+    const json &place = params["place"];
+    for (size_t i = 0; i < place.size(); ++i) {
+      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0));
+      ops.push_back({{"op", "add"}, {"path", id + "/placements/$new:p" + std::to_string(i)}, {"value", std::move(p)}});
+    }
+  }
+  if (ops.empty())
+    return world_error("Nothing to change.", "Give name, set, place, move or unplace.");
+  const std::string label = "Change the scene " + scene.value("name", id);
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", std::move(ops)}, {"label", label}}}}));
+  json out = listed_scene(id, object_at(pr->doc.root(), "scenes")[id], object_at(pr->doc.root(), "cast"));
+  out["revision"] = applied["revision"];
+  if (applied.contains("id_map"))
+    out["id_map"] = applied["id_map"];
+  return out;
+}
+
+  // scene.delete {project, scene}: take a scene out, with its placements and shots.
+Result<json> Engine::Impl::scene_delete(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(const std::string *who, string_param(params, "scene"));
+  const json &scenes = object_at(pr->doc.root(), "scenes");
+  const std::string id = gen::scene_id(scenes, *who);
+  if (id.empty())
+    return no_scene(*who);
+  const std::string name = scenes[id].value("name", id);
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
+                                       {"patch", {{"ops", json::array({{{"op", "remove"}, {"path", id}}})}, {"label", "Remove the scene " + name}}}}));
+  return json{{"removed", id}, {"name", name}, {"revision", applied["revision"]}};
+}
+
+  // shot.list {project, scene?}: the shots of one scene, or of all of them, in order.
+Result<json> Engine::Impl::shot_list(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  const json &root = pr->doc.root();
+  const json &scenes = object_at(root, "scenes");
+  std::string only;
+  if (params.contains("scene")) {
+    if (!params["scene"].is_string())
+      return bad_param("scene", "must be the name or ID of a scene");
+    only = gen::scene_id(scenes, params["scene"].get<std::string>());
+    if (only.empty())
+      return no_scene(params["scene"].get<std::string>());
+  }
+  json out = json::array();
+  for (const json &sid : root.value("scene_order", json::array())) {
+    if (!sid.is_string() || !scenes.contains(sid.get<std::string>()) || (!only.empty() && sid != only))
+      continue;
+    const json one = listed_scene(sid.get<std::string>(), scenes[sid.get<std::string>()], object_at(root, "cast"));
+    for (json shot : one["shots"]) {
+      shot["scene"] = sid;
+      shot["scene_name"] = one["name"];
+      out.push_back(std::move(shot));
+    }
+  }
+  return json{{"shots", std::move(out)}};
+}
+
+  // shot.get {project, shot, scene?}
+Result<json> Engine::Impl::shot_get(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(gen::ShotRef ref, shot_ref(pr->doc.root(), params));
+  const json &scene = object_at(pr->doc.root(), "scenes")[ref.scene];
+  const json &shot = object_at(scene, "shots")[ref.shot];
+  return json{{"id", ref.shot}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
+              {"scene", ref.scene}, {"scene_name", scene.value("name", std::string())}};
+}
+
+  // shot.create {project, scene, name?, camera?}: a new shot, last of its scene. Without a name it is "Shot N"; without a
+  // camera it gets the default one (gen::default_camera), and the camera given is laid over that.
+Result<json> Engine::Impl::shot_create(const json &params) {
+  ATM_PROFILE_SCOPE("api.shot_create");
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(const std::string *who, string_param(params, "scene"));
+  const json &scenes = object_at(pr->doc.root(), "scenes");
+  const std::string sid = gen::scene_id(scenes, *who);
+  if (sid.empty())
+    return no_scene(*who);
+  const json &shots = object_at(scenes[sid], "shots");
+  std::string name;
+  if (params.contains("name")) {
+    if (!params["name"].is_string() || params["name"].get<std::string>().empty())
+      return bad_param("name", "must be a text that is not empty");
+    name = params["name"].get<std::string>();
+    if (!gen::find_shot(scenes, name, sid).shot.empty())
+      return world_error("The scene already has a shot named \"" + name + "\".", "Pick another name.");
+  } else {
+    for (size_t n = shots.size() + 1; name.empty() || !gen::find_shot(scenes, name, sid).shot.empty(); ++n)
+      name = "Shot " + std::to_string(n);
+  }
+  ATM_TRY(json camera, camera_of(gen::default_camera(), params.value("camera", json())));
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
+                                       {"patch", {{"ops", json::array({{{"op", "add"}, {"path", sid + "/shots/$new:h"},
+                                                                        {"value", {{"name", name}, {"camera", camera}}}}})},
+                                                  {"label", "Add the shot " + name}}}}));
+  return json{{"id", applied["id_map"].value("$new:h", std::string())}, {"name", name}, {"camera", camera}, {"scene", sid},
+              {"revision", applied["revision"]}};
+}
+
+  // shot.update {project, shot, scene?, name?, camera?}: camera is laid over the one there is.
+Result<json> Engine::Impl::shot_update(const json &params) {
+  ATM_PROFILE_SCOPE("api.shot_update");
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(gen::ShotRef ref, shot_ref(pr->doc.root(), params));
+  const json &scenes = object_at(pr->doc.root(), "scenes");
+  const json &shot = object_at(scenes[ref.scene], "shots")[ref.shot];
+  json ops = json::array();
+  if (params.contains("name")) {
+    if (!params["name"].is_string() || params["name"].get<std::string>().empty())
+      return bad_param("name", "must be a text that is not empty");
+    const std::string other = gen::find_shot(scenes, params["name"].get<std::string>(), ref.scene).shot;
+    if (!other.empty() && other != ref.shot)
+      return world_error("The scene already has a shot named \"" + params["name"].get<std::string>() + "\".", "Pick another name.");
+    ops.push_back(set_field(ref.shot, shot, "name", params["name"]));
+  }
+  if (params.contains("camera")) {
+    json base = shot.value("camera", json::object());
+    if (!base.is_object())
+      base = json::object();
+    const json defaults = gen::default_camera();
+    for (auto it = defaults.begin(); it != defaults.end(); ++it)
+      if (!base.contains(it.key()))
+        base[it.key()] = *it;
+    ATM_TRY(json camera, camera_of(std::move(base), params["camera"]));
+    ops.push_back(set_field(ref.shot, shot, "camera", std::move(camera)));
+  }
+  if (ops.empty())
+    return world_error("Nothing to change.", "Give name or camera.");
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
+                                       {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
+  const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];
+  return json{{"id", ref.shot}, {"name", now.value("name", std::string())}, {"camera", now.value("camera", json::object())},
+              {"scene", ref.scene}, {"revision", applied["revision"]}};
+}
+
+  // shot.delete {project, shot, scene?}
+Result<json> Engine::Impl::shot_delete(const json &params) {
+  ATM_TRY(Project *pr, project(params));
+  ATM_TRY(gen::ShotRef ref, shot_ref(pr->doc.root(), params));
+  const std::string name = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot].value("name", ref.shot);
+  ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
+                                       {"patch", {{"ops", json::array({{{"op", "remove"}, {"path", ref.shot}}})}, {"label", "Remove the shot " + name}}}}));
+  return json{{"removed", ref.shot}, {"name", name}, {"scene", ref.scene}, {"revision", applied["revision"]}};
+}
+
+} // namespace atm::api

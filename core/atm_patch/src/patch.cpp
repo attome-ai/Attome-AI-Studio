@@ -15,6 +15,7 @@
 #include "atm/eval/keyframes.hpp"
 #include "atm/gen/cast.hpp"
 #include "atm/gen/graph.hpp"
+#include "atm/gen/world.hpp"
 
 namespace atm::patch {
 namespace {
@@ -689,6 +690,25 @@ void check_generative(const doc::Document &doc, const std::set<std::string> *tra
   }
 }
 
+// The World (atm_gen world.hpp): the scenes, their placements of the cast and their shots. Checked whole: a project has
+// few scenes, and a change to the cast (an entry taken away) can break a placement in any of them.
+void check_world(const doc::Document &doc, json &problems) {
+  ATM_PROFILE_SCOPE("patch.validate.world");
+  static const json none = json::object();
+  const json &root = doc.root();
+  const auto sit = root.find("scenes");
+  const auto cit = root.find("cast");
+  if (sit == root.end() || !sit->is_object() || sit->empty())
+    return;
+  std::vector<gen::Problem> found;
+  gen::check_world(*sit, cit != root.end() && cit->is_object() ? *cit : none, found);
+  for (gen::Problem &p : found) {
+    if (problems.size() >= kMaxProblems)
+      break;
+    problems.push_back(problem(p.rule, std::move(p.path), p.target, std::move(p.message), std::move(p.hint)));
+  }
+}
+
 tl::unexpected<Error> rejected(json problems) {
   Error e;
   e.code = ErrorCode::SchemaViolation;
@@ -766,9 +786,10 @@ public:
     // A clip taken away can break a generative clip on any track (one that takes from it): look at them all. A change to
     // the project's library of Clip Workflows can break any clip that uses one as a node. A change to a clip's own
     // Instance is checked with that clip (note_instance), on its track.
-    bool library = false, everywhere = false, variables = false;
+    bool library = false, everywhere = false, variables = false, world = false;
     const auto touches = [&](const std::string &id, bool gone) {
       const string_view prefix = id_prefix(id);
+      world = world || prefix == "scn" || prefix == "plc" || prefix == "sht" || prefix == "chr";
       if (prefix == "cwf") {
         library = true;
       } else if (prefix == "var" || prefix == "chr") { // a Variable or a cast entry added, changed or removed: any clip with a node that reads one may be affected
@@ -789,6 +810,8 @@ public:
     everywhere = everywhere || (library && doc_.root().contains("workflows"));
     if (everywhere || !tracks.empty())
       check_generative(doc_, everywhere ? nullptr : &tracks, library, variables, problems);
+    if (world)
+      check_world(doc_, problems);
     if (!problems.empty())
       return rejected(std::move(problems));
     return {};
@@ -1483,6 +1506,12 @@ json validate_document(const doc::Document &doc) {
                                  "Fix it with insert_order / remove_order ops."));
   };
   check_order(root, doc.id(), "sequences", "sequence_order");
+  check_order(root, doc.id(), "scenes", "scene_order");
+  if (const auto scenes = root.find("scenes"); scenes != root.end() && scenes->is_object())
+    for (auto s = scenes->begin(); s != scenes->end(); ++s)
+      if (s->is_object())
+        check_order(*s, s.key(), "shots", "shot_order");
+  check_world(doc, problems);
   const auto seqs = root.find("sequences");
   if (seqs == root.end() || !seqs->is_object())
     return problems;
