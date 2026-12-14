@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <set>
@@ -28,6 +29,8 @@
 struct ImFont;
 
 namespace atm::editor {
+
+class SceneView;
 
 struct Fonts {
   ImFont *ui = nullptr, *bold = nullptr, *mono = nullptr;
@@ -670,11 +673,13 @@ private:
   void draw_outliner();
   void draw_asset_view();
   void draw_world_properties();
+  void draw_viewport(); // the cast's 3D models (viewport.hpp)
   void world_select(const std::string &id); // selects the entry, as a click in the Outliner does
   void world_delete_entity();               // takes the selected entry out of the cast (Undo brings it back)
   bool entity_lit(const ClipUi &c) const;   // the timeline outlines the clip: it uses the cast entry picked in the Cast panel
   unsigned world_dock_ = 0;
-  bool world_layout_done_ = false, outliner_focused_ = false;
+  bool world_layout_done_ = false, outliner_focused_ = false, viewport_focused_ = false;
+  std::unique_ptr<SceneView> scene_view_;
   char outliner_filter_[64] = {};
   bool outliner_closed_[3] = {}; // the Characters, Places and Props groups folded
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.

@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Steps 2a (a 3D model on a cast entry) and 2b (3D drawing off screen in atm_gpu) built 2026-12-14; 2c (the viewport) is next.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built 2026-12-14; Step 3 is next.
 
 ## The idea
 
@@ -83,6 +83,28 @@ Viewport (`app/editor/viewport.cpp`, new):
   depth / pose guide images headless for the daemon and agents. That is the point of the whole idea.
 - Orbit / pan / zoom, grid, click to select, move/rotate/scale gizmo, frame selected. Flat shading (base colour + one
   light).
+
+2c as built:
+- cgltf v1.15 and ImGuizmo 1.10 are kept in `third_party/` (MIT, licences beside them), not taken from vcpkg: adding
+  them to vcpkg.json made vcpkg want to rebuild eight installed packages (their ports changed upstream). cgltf is
+  compiled into atm_gpu (`load_gltf`, `bounds` in gltf.cpp: default scene, node transforms, triangle lists / strips /
+  fans, first material's base colour; textures, skins and animation not read; compressed geometry refused with a
+  Blender export hint; the file is read through std::filesystem so Unicode paths open). ImGuizmo.cpp is built into the
+  editor at /W0.
+- `app/editor/viewport.hpp/.cpp` (SceneView): the entries with a model in a lineup on a 20 m grid, in the Outliner's
+  order, feet on the ground, 0.4 m apart; drawn by Raster only when the camera, size, selection or models change, and
+  shown as an SDL streaming texture. Left drag orbits, right drag (or Shift + middle) pans, wheel zooms, F frames the
+  selected entry, Home frames all; a click selects through the ID picture (the ground selects nothing). The selected
+  entry is tinted, boxed, labelled with its height in metres, and has ImGuizmo's scale handle at its feet: letting go
+  saves model.scale through character.update (undoable). Models that cannot be read are listed over the picture.
+- World layout: "Viewport" is a tab in front of "Asset" in the centre (dockspace id changed, so saved World layouts
+  are rebuilt once). Delete in the Viewport takes the selected entry out, as in the Outliner.
+- Not yet: where an entry stands and which way it faces are not saved (the lineup is computed), so the gizmo only
+  scales; moving and turning come with placements in Step 3. Models are read on the UI thread (fine for layout-size
+  models; a big file pauses the editor while it is read).
+- Tests: `[raster][gltf]` (a .glb written by the test: nodes, a strip, colour, bounds, refusals); ux_world.ps1 now
+  checks the viewport: the model stands at 1.70 m, a click selects, the ground deselects, the scale handle drag is
+  saved.
 
 ## Later (plan after Step 2 works)
 

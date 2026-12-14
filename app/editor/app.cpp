@@ -1,6 +1,7 @@
 // The editor's core: the App's lifetime, the project (open, refresh, save), selection, copy and paste, the timeline edit operations and the file dialogs.
 #include "app.hpp"
 #include "app_support.hpp"
+#include "viewport.hpp"
 
 #include <algorithm>
 #include <span>

@@ -124,6 +124,8 @@ endif()
 set(ATM_GPU "auto" CACHE STRING "GPU path: auto (on when the Vulkan SDK is found), on or off")
 set_property(CACHE ATM_GPU PROPERTY STRINGS auto on off)
 atm_module(atm_gpu DEPS atm_base atm_media)
+# glTF 2.0 files read for 3D (raster.hpp load_gltf): cgltf v1.15 (MIT), one header kept in third_party/cgltf.
+target_include_directories(atm_gpu PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cgltf)
 if(NOT ATM_GPU STREQUAL "off")
   find_package(Vulkan COMPONENTS glslc)
   if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
@@ -218,7 +220,12 @@ if(ATM_BUILD_EDITOR)
   find_package(SDL3 CONFIG REQUIRED)
   find_package(imgui CONFIG REQUIRED)
   file(GLOB editor_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/app/editor/*.cpp)
+  # The World viewport's move / turn / scale handles: ImGuizmo 1.10 (MIT), kept in third_party/imguizmo; its own code is
+  # not held to the engine's warning level.
+  list(APPEND editor_sources ${CMAKE_SOURCE_DIR}/third_party/imguizmo/ImGuizmo.cpp)
+  set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/imguizmo/ImGuizmo.cpp PROPERTIES COMPILE_OPTIONS "/W0")
   add_executable(attome-editor WIN32 ${editor_sources})
+  target_include_directories(attome-editor PRIVATE ${CMAKE_SOURCE_DIR}/third_party/imguizmo)
   target_link_libraries(attome-editor PRIVATE atm_api SDL3::SDL3 imgui::imgui atm_options)
 endif()
 

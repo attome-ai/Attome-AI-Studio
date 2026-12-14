@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "atm/base/error.hpp"
@@ -54,6 +55,19 @@ struct MeshData {
 MeshData grid_lines(float half_extent, float step);
 // A box from `lo` to `hi` (flat normals), for tests and as a stand-in for an entry whose model has not loaded.
 MeshData box_mesh(Vec3 lo, Vec3 hi);
+// The smallest box holding a mesh's vertices ({0,0,0} twice for an empty one).
+std::array<Vec3, 2> bounds(const MeshData &mesh);
+
+// A glTF 2.0 file (.glb, or .gltf with its buffers inside as data: URIs or beside it) as one mesh: every triangle of the
+// default scene with its nodes' transforms applied, in the file's units and axes (glTF: metres, y up). Textures, skins
+// and animation are not read; `color` is the first material's base colour (linear), a light grey when there is none.
+// Normals are the file's, or none (drawn flat) when any part lacks them.
+struct ModelData {
+  MeshData mesh;
+  std::array<float, 4> color{0.8f, 0.8f, 0.8f, 1.0f};
+  size_t triangles = 0;
+};
+Result<ModelData> load_gltf(const std::string &path);
 
 // One mesh in the scene: where it is (`model`), its colour (linear 0..1, alpha kept as given), and the ID its pixels get
 // (0 is the background). `lit`: shaded by one light from above and in front; else flat (lines always are).

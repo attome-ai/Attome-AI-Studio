@@ -5,6 +5,8 @@
 #    goes to Edit with the entry picked, and its clips are outlined there
 #  - + in a group starts a new entry of that kind; Delete takes the selected entry out and Ctrl+Z brings it back; an entry a clip's Character node reads is kept
 #  - Properties gives an entry a 3D model (.glb), sets its up axis and takes it away (Step 2a)
+#  - the Viewport (Step 2c) stands the model on the grid, the right height; a click on it selects the entry, a click on the
+#    ground selects nothing; dragging the scale handle changes the model's scale in the project
 #  - World keeps its layout when the workspace is left and opened again
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_world.ps1
@@ -22,9 +24,28 @@ Remove-Item $proj -Recurse -Force -ErrorAction SilentlyContinue
 $pic = Join-Path $work 'mio.png'
 & python -c "from PIL import Image, ImageDraw; im = Image.new('RGB', (600, 800), (40, 70, 120)); d = ImageDraw.Draw(im); d.ellipse((180, 160, 420, 440), fill=(230, 190, 160)); d.rectangle((150, 470, 450, 800), fill=(200, 60, 50)); im.save(r'$pic')"
 
-# A 3D model: the header of a glTF 2.0 binary file is all the engine checks.
+# A 3D model: a box 0.5 m wide, 0.3 m deep and 1.7 m tall along z (as a z-up tool writes it), as a glTF 2.0 binary file.
 $glb = Join-Path $work 'mio.glb'
-[IO.File]::WriteAllBytes($glb, [byte[]](0x67, 0x6C, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0))
+& python -c @"
+import json, struct
+w, d, h = 0.5, 0.3, 1.7
+pos = [((i & 1) * w - w / 2, (i >> 1 & 1) * d - d / 2, (i >> 2 & 1) * h) for i in range(8)]
+faces = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+idx = [i for a, b, c, e in faces for i in (a, b, c, a, c, e)]
+binary = b''.join(struct.pack('<3f', *p) for p in pos) + struct.pack('<36H', *idx)
+binary += b'\0' * (-len(binary) % 4)
+doc = {'asset': {'version': '2.0'}, 'scenes': [{'nodes': [0]}], 'scene': 0, 'nodes': [{'mesh': 0}],
+       'materials': [{'pbrMetallicRoughness': {'baseColorFactor': [0.55, 0.12, 0.1, 1]}}],
+       'meshes': [{'primitives': [{'attributes': {'POSITION': 0}, 'indices': 1, 'material': 0}]}],
+       'buffers': [{'byteLength': len(binary)}],
+       'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': 96}, {'buffer': 0, 'byteOffset': 96, 'byteLength': 72}],
+       'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 8, 'type': 'VEC3', 'min': [-w / 2, -d / 2, 0], 'max': [w / 2, d / 2, h]},
+                     {'bufferView': 1, 'componentType': 5123, 'count': 36, 'type': 'SCALAR'}]}
+js = json.dumps(doc).encode()
+js += b' ' * (-len(js) % 4)
+out = struct.pack('<4sII', b'glTF', 2, 12 + 8 + len(js) + 8 + len(binary)) + struct.pack('<I4s', len(js), b'JSON') + js + struct.pack('<I4s', len(binary), b'BIN\0') + binary
+open(r'$glb', 'wb').write(out)
+"@
 
 function Write-Params($name, $object) {
   $path = Join-Path $work "$name.json"
@@ -60,6 +81,8 @@ try {
     "shot $work\world_empty.jpg"
     'click @outliner:Mio', 'wait 1200'
     'expect @field:cast_name'                         # Properties has its form
+    'expect @dock:Viewport'                            # the Viewport is in front; the pictures are on the Asset tab
+    'click @dock:Asset', 'wait 600'
     'expect @asset_picture:1'
     'expect @button:asset_show_all'                   # Shot 1 names {Mio}
     "shot $work\world_mio.jpg"
@@ -68,6 +91,23 @@ try {
     'inside @button:cast_model_up_z'                 # the placement row fits the Properties panel
     'click @button:cast_model_up_z', 'wait 600'
     "shot $work\world_model.jpg"
+    'click @dock:Viewport', 'wait 600'
+    'expect @viewport'
+    'key Home', 'wait 400'                            # frame them all
+    'expect @viewport_handle'                         # Mio is selected: the handle is at its feet
+    "shot $work\world_viewport.jpg"
+    'click @outliner:Harbour', 'wait 400'
+    'absent @viewport_handle'
+    'absent @button:cast_model_remove'
+    'click @viewport', 'wait 600'                     # Mio stands in the middle: the click selects it
+    'expect @button:cast_model_remove'
+    'expect @viewport_handle'
+    'click @viewport@0.5,0.97', 'wait 600'            # the ground in front: nothing
+    'absent @viewport_handle'
+    'click @viewport', 'wait 600'
+    'drag @viewport_handle 80 0', 'wait 1000'          # the handle's middle scales the whole model
+    "shot $work\world_scaled.jpg"
+    'click @dock:Asset', 'wait 400'
     'click @outliner:Lamp', 'wait 600'
     'expect @button:asset_show_all'                   # Shot 2 has a Character node for it
     "shot $work\world_lamp.jpg"
@@ -104,6 +144,7 @@ try {
     $m = (Invoke-Attome $run --json call character.get (Write-Params 'get_mio' @{ project = $proj; character = 'Mio' }) | ConvertFrom-Json).result.model
     $l = (Invoke-Attome $run --json call character.get (Write-Params 'get_lamp' @{ project = $proj; character = 'Lamp' }) | ConvertFrom-Json).result.model
     if (-not $m -or $m.path -ne 'cast/mio.glb' -or $m.up -ne 'z') { $failed = "Mio's model is not cast/mio.glb, z-up: $($m | ConvertTo-Json -Compress)" }
+    elseif (-not $m.scale -or [double]$m.scale -le 1.05) { $failed = "the scale handle did not make Mio bigger: $($m | ConvertTo-Json -Compress)" }
     elseif ($l) { $failed = "the lamp's model was not taken away: $($l | ConvertTo-Json -Compress)" }
   }
   Stop-Daemon $run

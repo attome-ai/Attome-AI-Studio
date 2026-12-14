@@ -9,8 +9,10 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include "atm/base/profiler.hpp"
+#include "atm/gen/cast.hpp"
 #include "thumbs.hpp"
 #include "uidriver.hpp"
+#include "viewport.hpp"
 
 namespace atm::editor {
 
@@ -90,12 +92,13 @@ void App::draw_world() {
     if (pick_.kind == "cast")
       clear_pick();
   }
-  world_dock_ = ImHashStr("attome.workspace.world");
+  world_dock_ = ImHashStr("attome.workspace.world.2"); // .2: the Viewport joined the layout
   ImGui::DockSpaceOverViewport(world_dock_, ImGui::GetMainViewport());
   if (!world_layout_done_)
     build_layout_world(world_dock_);
   draw_outliner();
   draw_asset_view();
+  draw_viewport();
   draw_world_properties();
 }
 
@@ -115,9 +118,12 @@ void App::build_layout_world(unsigned dock_id, bool force) {
   ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, right_share, &right, &center);
   ImGui::DockBuilderDockWindow("Outliner", left);
   ImGui::DockBuilderDockWindow("Asset", center);
+  ImGui::DockBuilderDockWindow("Viewport", center); // in front; the pictures are a tab behind it
   ImGui::DockBuilderDockWindow("Properties", right);
   ImGui::DockBuilderFinish(dock_id);
-  for (const ImGuiID id : {left, center, right}) // one window in each: they draw their own header
+  if (ImGuiDockNode *node = ImGui::DockBuilderGetNode(center))
+    node->SelectedTabId = ImHashStr("Viewport");
+  for (const ImGuiID id : {left, right}) // one window in each: they draw their own header
     if (ImGuiDockNode *node = ImGui::DockBuilderGetNode(id))
       node->SetLocalFlags(node->LocalFlags | ImGuiDockNodeFlags_HiddenTabBar);
 }
@@ -310,6 +316,7 @@ void App::draw_asset_view() {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
   ImGui::Begin("Asset", nullptr, ImGuiWindowFlags_NoTitleBar);
   solo_panel();
+  ui_mark_tab("Asset");
   ImGui::PopStyleVar();
   ImGui::PopStyleColor();
 
@@ -448,6 +455,119 @@ void App::draw_asset_view() {
 }
 
 // ---- Properties: the selected entry's form, the same as the Inspector's in the Edit workspace ------------------------------------------
+
+// The 3D viewport: every entry with a model, in the Outliner's order (characters, places, props; by name), standing in a
+// lineup. A click selects (in the Outliner too), the handle scales the selected one (undoable, as every change is).
+void App::draw_viewport() {
+  ATM_PROFILE_SCOPE("ui.world_viewport");
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, hexv(look::stage_b));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  ImGui::PopStyleVar();
+  ImGui::PopStyleColor();
+  solo_panel();
+  ui_mark_tab("Viewport");
+  viewport_focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  if (!scene_view_)
+    scene_view_ = std::make_unique<SceneView>();
+
+  const json &cast = object_in(doc_, "cast");
+  std::vector<SceneItem> items;
+  int without = 0;
+  for (int k = 0; k < 3; ++k) {
+    std::vector<std::pair<std::string, const json *>> rows;
+    for (auto it = cast.begin(); it != cast.end(); ++it)
+      if (it->is_object() && kind_of(*it) == k)
+        rows.emplace_back(it.key(), &*it);
+    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return lower(a.second->value("name", a.first)) < lower(b.second->value("name", b.first)); });
+    for (const auto &[id, entry] : rows) {
+      const std::string rel = atm::gen::cast_model(*entry);
+      if (rel.empty()) {
+        ++without;
+        continue;
+      }
+      const fs::path raw(std::u8string(rel.begin(), rel.end()));
+      const fs::path abs = raw.is_absolute() ? raw : fs::path(std::u8string(project_path_.begin(), project_path_.end())) / raw;
+      const std::u8string u8 = abs.u8string();
+      const json &model = (*entry)["model"];
+      SceneItem item;
+      item.id = id;
+      item.name = entry->value("name", id);
+      item.path.assign(u8.begin(), u8.end());
+      item.scale = model.value("scale", 1.0f);
+      item.up_z = model.value("up", std::string("y")) == "z";
+      items.push_back(std::move(item));
+    }
+  }
+  const bool any_model = !items.empty();
+  scene_view_->set_items(std::move(items));
+
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const SceneEvents ev = scene_view_->draw(renderer_, avail, selected_entity_);
+  ui_mark("viewport");
+  // For tests: the middle of the scale handle (it scales the whole model), when it is inside the panel. Last in the
+  // window, so the cursor is left where an item was.
+  if (ImVec2 h; scene_view_->handle_at(h) && h.x > p0.x + 8.0f && h.y > p0.y + 8.0f && h.x < p0.x + avail.x - 8.0f && h.y < p0.y + avail.y - 8.0f) {
+    ImGui::SetCursorScreenPos(ImVec2(h.x - 5.0f, h.y - 5.0f));
+    ImGui::Dummy(ImVec2(10.0f, 10.0f));
+    ui_mark("viewport_handle");
+  }
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+
+  // Words over the picture: what is selected and how tall it stands, what could not be shown, and how to move about.
+  const auto note = [&](ImVec2 at, const std::string &text, uint32_t colour) {
+    const ImVec2 ts = text_size(text.c_str());
+    dl->AddRectFilled(ImVec2(at.x - 6.0f, at.y - 3.0f), ImVec2(at.x + ts.x + 6.0f, at.y + ts.y + 3.0f), IM_COL32(0, 0, 0, 150), 5.0f);
+    dl->AddText(at, hex(colour), text.c_str());
+    return ts.y + 10.0f;
+  };
+  float y = p0.y + 12.0f;
+  if (!scene_view_->error().empty()) {
+    y += note(ImVec2(p0.x + 14.0f, y), "3D cannot be drawn here: " + scene_view_->error(), look::blocked);
+  } else if (!any_model) {
+    const char *text = cast.empty() ? "The cast is empty. Add a character, a place or a prop with + in the Outliner."
+                                    : "No entry has a 3D model yet. Select one and choose a model (.glb) in Properties: it stands here, on the ground, beside the others.";
+    const float wrap = std::min(avail.x - 40.0f, 460.0f);
+    const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, false, wrap);
+    dl->AddText(nullptr, 0.0f, ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + (avail.y - ts.y) * 0.45f), hex(look::fg3), text, nullptr, wrap);
+  }
+  if (!selected_entity_.empty() && cast.contains(selected_entity_)) {
+    const std::string name = cast[selected_entity_].value("name", selected_entity_);
+    const float tall = scene_view_->height_of(selected_entity_);
+    char line[160];
+    if (tall > 0.0f)
+      std::snprintf(line, sizeof line, "%s   %.2f m tall", name.c_str(), tall);
+    else
+      std::snprintf(line, sizeof line, "%s has no 3D model", name.c_str());
+    y += note(ImVec2(p0.x + 14.0f, y), line, tall > 0.0f ? look::fg : look::fg3);
+  }
+  for (const auto &[id, why] : scene_view_->problems()) {
+    const std::string name = cast.contains(id) ? cast[id].value("name", id) : id;
+    y += note(ImVec2(p0.x + 14.0f, y), name + ": " + why, look::blocked);
+  }
+  if (any_model) {
+    std::string help = "Drag: turn   Right-drag: move   Wheel: nearer   F: frame selected   Home: frame all";
+    if (without > 0)
+      help += "   (" + std::to_string(without) + (without == 1 ? " entry has" : " entries have") + " no model)";
+    note(ImVec2(p0.x + 14.0f, p0.y + avail.y - text_size(help.c_str()).y - 12.0f), help, look::fg3);
+  }
+
+  if (ev.clicked) {
+    if (ev.picked.empty()) {
+      if (!selected_entity_.empty()) { // a click on the ground selects nothing, as Esc does (a new entry being written stays)
+        cast_editing_ = false;
+        selected_entity_.clear();
+        clear_pick();
+      }
+    } else {
+      world_select(ev.picked);
+    }
+  }
+  if (!ev.scaled.empty() && ev.scaled == selected_entity_)
+    cast_set_model({{"scale", std::round(double(ev.new_scale) * 1000.0) / 1000.0}});
+  ImGui::End();
+}
 
 void App::draw_world_properties() {
   ATM_PROFILE_SCOPE("ui.world_properties");

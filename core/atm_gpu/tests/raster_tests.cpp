@@ -2,6 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -73,6 +77,82 @@ TEST_CASE("raster: the camera's matrices put a point where a camera sees it", "[
   // The meshes made here.
   CHECK(box_mesh({0, 0, 0}, {1, 1, 1}).indices.size() == 36);
   CHECK(grid_lines(2.0f, 1.0f).positions.size() == 5 * 4 * 3); // 5 lines each way, 2 points of 3 numbers
+}
+
+namespace {
+
+// A .glb written byte by byte: a JSON chunk and a binary chunk (glTF 2.0 container), padded to 4 bytes as the format says.
+void write_glb(const std::filesystem::path &path, std::string json, std::vector<uint8_t> bin) {
+  while (json.size() % 4)
+    json += ' ';
+  while (bin.size() % 4)
+    bin.push_back(0);
+  std::vector<uint8_t> out;
+  const auto u32 = [&](uint32_t v) {
+    for (int i = 0; i < 4; ++i)
+      out.push_back(uint8_t(v >> (8 * i)));
+  };
+  out.insert(out.end(), {'g', 'l', 'T', 'F'});
+  u32(2);
+  u32(uint32_t(12 + 8 + json.size() + 8 + bin.size()));
+  u32(uint32_t(json.size()));
+  u32(0x4E4F534A); // JSON
+  out.insert(out.end(), json.begin(), json.end());
+  u32(uint32_t(bin.size()));
+  u32(0x004E4942); // BIN
+  out.insert(out.end(), bin.begin(), bin.end());
+  std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(out.data()), std::streamsize(out.size()));
+}
+
+} // namespace
+
+TEST_CASE("raster: a glTF file is read as one mesh, with its nodes' moves and sizes, its colour and its bounds", "[raster][gltf]") {
+  const auto dir = std::filesystem::temp_directory_path() / "attome-raster-gltf";
+  std::filesystem::create_directories(dir);
+  // One unit square (4 corners) used twice: as a list of 2 triangles under a node moved up 2 m, and as a strip under a node
+  // made twice as big. Normals are given for the list only, so the whole is drawn flat.
+  const float square[12] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+  const float up[12] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+  const uint16_t list[6] = {0, 1, 2, 0, 2, 3};
+  const uint16_t strip[4] = {0, 1, 3, 2};
+  std::vector<uint8_t> bin(sizeof square + sizeof up + sizeof list + sizeof strip);
+  std::memcpy(bin.data(), square, sizeof square);
+  std::memcpy(bin.data() + 48, up, sizeof up);
+  std::memcpy(bin.data() + 96, list, sizeof list);
+  std::memcpy(bin.data() + 108, strip, sizeof strip);
+  const std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+    "nodes":[{"mesh":0,"translation":[0,2,0]},{"mesh":1,"scale":[2,2,2]}],
+    "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.4,0.6,1]}}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]},
+              {"primitives":[{"attributes":{"POSITION":0},"indices":3,"mode":5}]}],
+    "buffers":[{"byteLength":116}],
+    "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":48},
+                   {"buffer":0,"byteOffset":96,"byteLength":12},{"buffer":0,"byteOffset":108,"byteLength":8}],
+    "accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                 {"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},
+                 {"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"},
+                 {"bufferView":3,"componentType":5123,"count":4,"type":"SCALAR"}]})";
+  const auto glb = dir / "squares.glb";
+  write_glb(glb, json, bin);
+  auto model = load_gltf(glb.string());
+  REQUIRE(model);
+  CHECK(model->triangles == 4);
+  CHECK(model->mesh.indices.size() == 12);
+  CHECK(model->mesh.normals.empty()); // the strip has none
+  CHECK(model->color[1] == Catch::Approx(0.4f));
+  const auto box = bounds(model->mesh);
+  CHECK(box[0].y == Catch::Approx(0.0f));
+  CHECK(box[1].y == Catch::Approx(3.0f)); // the moved square's top
+  CHECK(box[1].x == Catch::Approx(2.0f)); // the doubled square's right side
+
+  // Not glTF: refused with the file named.
+  const auto junk = dir / "junk.glb";
+  std::ofstream(junk, std::ios::binary) << "not a model at all";
+  auto bad = load_gltf(junk.string());
+  REQUIRE_FALSE(bad);
+  CHECK(bad.error().message.find("junk.glb") != std::string::npos);
+  CHECK_FALSE(load_gltf((dir / "missing.glb").string()));
+  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("raster: a box drawn on the GPU lands where the camera sees it, with its ID and depth", "[gpu][raster]") {

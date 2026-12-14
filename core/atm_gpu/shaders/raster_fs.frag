@@ -18,8 +18,10 @@ void main() {
   if (draw.info.y != 0u) {
     // The normal as the mesh gives it (glTF writes them); the winding is not trusted, so nothing is culled or flipped.
     vec3 n = normalize(world_normal);
-    const vec3 light = normalize(vec3(0.35, 0.85, 0.45));
-    c *= 0.35 + 0.65 * max(dot(n, light), 0.0);
+    // From above, the right and a little in front, so a box's three visible sides differ. Both sides of a face are lit
+    // alike (abs): a downloaded model's winding, and so which way its flat normals face, is not trusted.
+    const vec3 light = normalize(vec3(0.55, 0.75, 0.35));
+    c *= 0.3 + 0.7 * abs(dot(n, light));
   }
   color = vec4(c, draw.color.a);
   id = draw.info.x;
