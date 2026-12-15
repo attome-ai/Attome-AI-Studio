@@ -1,4 +1,5 @@
 #include "atm/gen/world.hpp"
+#include "atm/gen/cast.hpp"
 #include "atm/gen/stand_in.hpp"
 
 #include <algorithm>
@@ -165,13 +166,16 @@ json scene_cuts(const json &scene, const json &cast, double aspect) {
   const json &shots = object_at(scene, "shots");
   // The people placed, in the order of their placements' IDs (made in time order), with their names.
   std::vector<std::pair<std::string, V3>> people;
+  std::vector<std::string> people_ids;
   const json &placements = object_at(scene, "placements");
   for (auto it = placements.begin(); it != placements.end(); ++it) {
     const json &entry = object_at(cast, text_at(*it, "entry").c_str());
     if (entry.empty() || entry.value("kind", std::string("character")) != "character")
       continue;
     people.emplace_back(text_at(entry, "name"), point_of(it->value("position", json::array({0, 0, 0}))));
+    people_ids.push_back(it.key());
   }
+  const auto index_of = [&](const std::string &placement) { return size_t(std::find(people_ids.begin(), people_ids.end(), placement) - people_ids.begin()); };
   std::vector<Cam> cams;
   for (const std::string &id : order)
     cams.push_back(camera_of(shots[id]));
@@ -181,12 +185,24 @@ json scene_cuts(const json &scene, const json &cast, double aspect) {
   for (size_t i = 1; i < cams.size(); ++i) {
     const Cam &a = cams[i - 1], &b = cams[i];
     const std::string cut = "\"" + a.name + "\" to \"" + b.name + "\": ";
+    // The line: between the two who talk in the first line these shots carry (Step 11), else the first two people placed.
+    size_t one = 0, two = 1;
+    json carried = shot_lines(scene, shots[order[i]]);
+    if (carried.empty())
+      carried = shot_lines(scene, shots[order[i - 1]]);
+    if (!carried.empty()) {
+      const size_t s = index_of(text_at(carried[0], "who")), l = index_of(listener_of(scene, cast, carried[0]));
+      if (s < people.size() && l < people.size() && s != l) {
+        one = s;
+        two = l;
+      }
+    }
     if (people.size() >= 2) {
-      const V3 p = people[0].second, q = people[1].second, line = minus(q, p);
+      const V3 p = people[one].second, q = people[two].second, line = minus(q, p);
       const auto side = [&](V3 c) { return line.z * (c.x - p.x) - line.x * (c.z - p.z); };
       const double sa = side(a.at), sb = side(b.at), length = std::sqrt(line.x * line.x + line.z * line.z);
       if (length > 0.05 && std::abs(sa) / length > 0.3 && std::abs(sb) / length > 0.3 && (sa > 0) != (sb > 0))
-        add(i, "line", cut + "the camera crosses the line between " + people[0].first + " and " + people[1].first +
+        add(i, "line", cut + "the camera crosses the line between " + people[one].first + " and " + people[two].first +
                            ", so they swap sides on screen. Keep both cameras on one side of them, or show the camera moving across.");
     }
     const V3 gap = minus(b.at, a.at);
@@ -200,6 +216,12 @@ json scene_cuts(const json &scene, const json &cast, double aspect) {
         add(i, "repeat", cut + "both show the same part of the scene's action, so it happens twice. Split the action over the shots "
                                "(Generate the scene offers it; scene.generate split_action), or give each shot its part with span.");
     }
+    for (const json &line : shot_lines(scene, shots[order[i - 1]]))
+      if (const json now = shot_lines(scene, shots[order[i]]); std::find(now.begin(), now.end(), line) != now.end()) {
+        add(i, "line_twice", cut + "both carry the line \"" + text_at(line, "text") + "\", so it is said twice. Keep it in one of them, "
+                                   "or trim the other at the cut.");
+        break;
+      }
     if (i + 1 < cams.size())
       for (const auto &[name, at] : people)
         if (sees(a, at, aspect) && !sees(b, at, aspect) && sees(cams[i + 1], at, aspect))
@@ -619,6 +641,271 @@ json split_action(const json &scene) {
   return out;
 }
 
+// ---- people who talk (Step 11) ------------------------------------------------------------------------------------------------------------
+
+json shot_lines(const json &scene, const json &shot) {
+  json out = json::array();
+  const json ids = shot.is_object() ? shot.value("lines", json()) : json();
+  const json all = scene.is_object() ? scene.value("lines", json()) : json();
+  if (!ids.is_array() || !all.is_array())
+    return out;
+  for (const json &line : all)
+    if (line.is_object() && line.value("id", json()).is_string() && std::find(ids.begin(), ids.end(), line["id"]) != ids.end())
+      out.push_back(line);
+  return out;
+}
+
+std::string shot_sound(const json &scene, const json &shot) {
+  const std::string set = text_at(shot, "sound");
+  if (set == "none" || set == "model" || set == "made")
+    return set;
+  return shot_lines(scene, shot).empty() ? "none" : "model";
+}
+
+namespace {
+
+size_t word_count(const std::string &text) {
+  size_t words = 0;
+  bool in_word = false;
+  for (const unsigned char c : text) {
+    const bool blank = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    if (!blank && !in_word)
+      ++words;
+    in_word = !blank;
+  }
+  return words;
+}
+
+// A person placed in the scene, where they are at the action's time t.
+struct Person {
+  std::string placement, entry, name;
+  V3 at;
+  double turn = 0.0;
+};
+
+std::vector<Person> people_at(const json &scene, const json &cast, double t) {
+  std::vector<Person> out;
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
+    if (entry.empty() || entry.value("kind", std::string("character")) != "character")
+      continue;
+    const json now = placement_at(*p, t);
+    out.push_back({p.key(), text_at(*p, "entry"), text_at(entry, "name"), point_of(now["position"]), now.value("turn", 0.0)});
+  }
+  return out;
+}
+
+const Person *person(const std::vector<Person> &people, const std::string &placement) {
+  for (const Person &p : people)
+    if (p.placement == placement)
+      return &p;
+  return nullptr;
+}
+
+// How far a person turns away from looking at `other`, in degrees (0: straight at them).
+double looks_away(const Person &p, V3 other) {
+  const V3 to = minus(other, p.at);
+  if (ground_length(to) < 1e-6)
+    return 0.0;
+  const double towards = std::atan2(to.x, to.z) * 180.0 / kPi;
+  return std::abs(wrap180(towards - p.turn));
+}
+
+// Where a person is across the camera's frame: -1 the left edge, 1 the right (beyond for outside it), at chest height.
+double across(const Cam &cam, V3 p, double aspect) {
+  const V3 f = unit(minus(cam.target, cam.at)), r = unit(cross(f, V3{0, 1, 0}));
+  const V3 d = minus(V3{p.x, p.y + 1.2, p.z}, cam.at);
+  const double z = std::max(1e-3, dot(d, f));
+  return dot(d, r) / z / (std::tan(lens_fov_y(cam.lens, aspect) * 0.5) * aspect);
+}
+
+Cam start_camera(const json &shot) { return camera_of(json{{"camera", camera_at(shot, 0.0)}, {"name", text_at(shot, "name")}}); }
+
+std::string one_decimal(double v) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.1f", v);
+  return buf;
+}
+
+} // namespace
+
+double lines_seconds(const json &lines) {
+  if (!lines.is_array() || lines.empty())
+    return 0.0;
+  double s = 1.0 + 0.4 * double(lines.size() - 1);
+  for (const json &line : lines)
+    s += double(word_count(text_at(line, "text"))) / 2.6;
+  return std::ceil(std::max(4.0, s) * 2.0 - 1e-9) / 2.0; // at least 4 s: in 3 s the model starts late and ends the line on the cut
+}
+
+std::string listener_of(const json &scene, const json &cast, const json &line, double t) {
+  const std::vector<Person> people = people_at(scene, cast, t);
+  const std::string who = text_at(line, "who"), to = text_at(line, "to");
+  if (!to.empty() && to != who && person(people, to))
+    return to;
+  const Person *speaker = person(people, who);
+  if (!speaker)
+    return {};
+  std::string faced, nearest;
+  double best_angle = 90.0, best_distance = 1e30;
+  for (const Person &p : people) {
+    if (p.placement == who)
+      continue;
+    if (const double a = looks_away(*speaker, p.at); a < best_angle) {
+      best_angle = a;
+      faced = p.placement;
+    }
+    if (const double d = ground_length(minus(p.at, speaker->at)); d < best_distance) {
+      best_distance = d;
+      nearest = p.placement;
+    }
+  }
+  return faced.empty() ? nearest : faced;
+}
+
+json shot_dialogue(const json &scene, const json &shot, const json &cast, double aspect) {
+  json out = {{"subjects", json::array()}, {"lines", json::array()}, {"talk", ""}};
+  const json lines = shot_lines(scene, shot);
+  if (lines.empty())
+    return out;
+  const double t = action_time(shot, 0.0);
+  const std::vector<Person> people = people_at(scene, cast, t);
+  const Cam cam = start_camera(shot);
+  // The subjects: the people in the frame, then the speakers out of it.
+  std::vector<const Person *> subjects;
+  std::vector<bool> seen;
+  for (const Person &p : people)
+    if (sees(cam, p.at, aspect)) {
+      subjects.push_back(&p);
+      seen.push_back(true);
+    }
+  for (const json &line : lines)
+    if (const Person *p = person(people, text_at(line, "who")); p && std::find(subjects.begin(), subjects.end(), p) == subjects.end()) {
+      subjects.push_back(p);
+      seen.push_back(false);
+    }
+  const auto number = [&](const Person *p) { return int(std::find(subjects.begin(), subjects.end(), p) - subjects.begin()) + 1; };
+  const auto tag = [&](const Person *p) { return "<Subject " + std::to_string(number(p)) + ">"; };
+  const auto side_of = [&](const Person &p) {
+    const double x = across(cam, p.at, aspect);
+    return x < -0.33 ? "left" : x > 0.33 ? "right" : "middle";
+  };
+  const auto distance = [&](const Person &p) { return std::sqrt(dot(minus(p.at, cam.at), minus(p.at, cam.at))); };
+  for (size_t i = 0; i < subjects.size(); ++i)
+    out["subjects"].push_back({{"placement", subjects[i]->placement}, {"entry", subjects[i]->entry}, {"name", subjects[i]->name},
+                               {"in_frame", bool(seen[i])}, {"side", side_of(*subjects[i])}, {"distance_m", std::round(distance(*subjects[i]) * 100.0) / 100.0}});
+  // The lines, and the words of who speaks to whom (once for each speaker and listener).
+  std::vector<std::string> talk, said;
+  std::vector<const Person *> speakers;
+  for (const json &line : lines) {
+    const Person *s = person(people, text_at(line, "who"));
+    if (!s)
+      continue;
+    json one = {{"subject", number(s)}, {"text", text_at(line, "text")}};
+    for (const char *key : {"tone", "language"})
+      if (!text_at(line, key).empty())
+        one[key] = text_at(line, key);
+    out["lines"].push_back(std::move(one));
+    const Person *l = person(people, listener_of(scene, cast, line, t));
+    const std::string pair = s->placement + ">" + (l ? l->placement : "");
+    if (std::find(said.begin(), said.end(), pair) != said.end())
+      continue;
+    said.push_back(pair);
+    if (std::find(speakers.begin(), speakers.end(), s) == speakers.end())
+      speakers.push_back(s);
+    const bool s_seen = seen[size_t(number(s) - 1)];
+    const auto l_at = l ? std::find(subjects.begin(), subjects.end(), l) : subjects.end();
+    const bool l_seen = l_at != subjects.end() && seen[size_t(l_at - subjects.begin())];
+    if (!s_seen) {
+      talk.push_back("The voice of " + tag(s) + " is heard from off screen; " + tag(s) + " is never seen in the picture" +
+                     (l_seen ? ", and " + tag(l) + " listens" : "") + ".");
+    } else if (l && l_seen) {
+      std::string words = tag(s) + " looks at " + tag(l) + " and speaks to them.";
+      if (distance(*l) + 0.5 < distance(*s) && std::string(side_of(*l)) != "middle")
+        words = tag(l) + " is at the " + side_of(*l) + " edge of the frame, nearer the camera and out of focus; " + words;
+      talk.push_back(words);
+    } else if (l) {
+      const double x = across(cam, l->at, aspect);
+      talk.push_back(tag(s) + " looks off to the " + std::string(x < 0 ? "left" : "right") + " of the frame and speaks to " + l->name +
+                     ", who is not in the picture.");
+    } else {
+      talk.push_back(tag(s) + " speaks.");
+    }
+  }
+  for (size_t i = 0; i < subjects.size(); ++i)
+    if (seen[i] && std::find(speakers.begin(), speakers.end(), subjects[i]) == speakers.end())
+      talk.push_back(tag(subjects[i]) + " does not speak.");
+  std::string text;
+  for (const std::string &w : talk)
+    text += (text.empty() ? "" : " ") + w;
+  out["talk"] = text;
+  return out;
+}
+
+std::vector<std::string> line_warnings(const json &scene, const json &shot, const json &cast, double seconds) {
+  std::vector<std::string> out;
+  const json lines = shot_lines(scene, shot);
+  if (lines.empty())
+    return out;
+  const double t = action_time(shot, 0.0);
+  const std::vector<Person> people = people_at(scene, cast, t);
+  if (lines.size() > 3)
+    out.push_back("The shot carries " + std::to_string(lines.size()) + " lines: three at most is what one shot says well. Give some to the next shot.");
+  std::vector<std::string> speakers;
+  for (const json &line : lines) {
+    const std::string who = text_at(line, "who");
+    if (std::find(speakers.begin(), speakers.end(), who) != speakers.end())
+      continue;
+    speakers.push_back(who);
+    const Person *s = person(people, who);
+    if (!s)
+      continue;
+    if (gen::cast_voice(object_at(cast, s->entry.c_str())).empty())
+      out.push_back(s->name + " speaks but has no voice sample, so the model picks a voice: it may change from shot to shot. Give the cast "
+                              "entry a voice (a few seconds of that voice alone).");
+    if (const Person *l = person(people, listener_of(scene, cast, line, t)); l && looks_away(*s, l->at) > 100.0)
+      out.push_back(s->name + " speaks to " + l->name + " but faces away from them. Turn " + s->name + " towards " + l->name + ", or say why in the prompt.");
+  }
+  if (speakers.size() > 3)
+    out.push_back(std::to_string(speakers.size()) + " people speak in the shot: the model takes three voices at most.");
+  const double need = lines_seconds(lines);
+  if (need > 14.0)
+    out.push_back("The lines need about " + one_decimal(need) + " s, longer than one shot of the model (14 s). Share them over two shots.");
+  if (seconds > 0.0 && seconds + 0.25 < need)
+    out.push_back("The lines need about " + one_decimal(need) + " s, and the shot is " + one_decimal(seconds) + " s: the last words will be cut.");
+  else if (seconds > 0.0 && seconds > need + 3.0)
+    out.push_back("The shot is " + one_decimal(seconds) + " s and its lines take about " + one_decimal(need) +
+                  " s: the model fills the rest with made-up words. Make it shorter, and carry the action on in a shot where nobody speaks.");
+  return out;
+}
+
+json split_lines(const json &scene) {
+  json out = json::object();
+  const std::vector<std::string> order = shots_in_order(scene);
+  if (order.empty())
+    return out;
+  // Runs of one speaker, in order.
+  std::vector<std::vector<std::string>> runs;
+  std::string last;
+  for (const json &line : scene.is_object() ? scene.value("lines", json::array()) : json::array()) {
+    if (!line.is_object() || !line.value("id", json()).is_string())
+      continue;
+    const std::string who = text_at(line, "who");
+    if (runs.empty() || who != last)
+      runs.emplace_back();
+    runs.back().push_back(line["id"].get<std::string>());
+    last = who;
+  }
+  const size_t shots = order.size(), count = runs.size();
+  for (size_t i = 0; i < shots; ++i)
+    out[order[i]] = json::array();
+  for (size_t r = 0; r < count; ++r) // run r to shot r * shots / count: the first shots speak, a later one may only listen
+    for (const std::string &id : runs[r])
+      out[order[r * shots / count]].push_back(id);
+  return out;
+}
+
 void check_world(const json &scenes, const json &cast, std::vector<Problem> &out) {
   if (!scenes.is_object())
     return;
@@ -682,6 +969,36 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
         }
       }
     }
+    std::vector<std::string> line_ids; // the scene's lines (Step 11): who says them is a person placed in the scene
+    if (const auto lines = s->find("lines"); lines != s->end() && !lines->is_null()) {
+      if (!lines->is_array())
+        add(sid + "/lines", sid, "The lines of the scene \"" + name + "\" must be a list.", "Write [{\"id\": \"lin_…\", \"who\": \"plc_…\", \"text\": \"…\"}].");
+      else
+        for (const json &line : *lines) {
+          const std::string lid = text_at(line, "id");
+          const auto person_placed = [&](const std::string &pid) {
+            const json &p = object_at(object_at(*s, "placements"), pid.c_str());
+            const json *entry = p.empty() ? nullptr : in_cast(p.value("entry", json()));
+            return entry && entry->value("kind", std::string("character")) == "character";
+          };
+          if (!line.is_object() || lid.empty() || std::find(line_ids.begin(), line_ids.end(), lid) != line_ids.end()) {
+            add(sid + "/lines", sid, "A line of the scene \"" + name + "\" has no ID of its own.", "Give each line an id (scene.update add_line does).");
+            continue;
+          }
+          line_ids.push_back(lid);
+          if (!person_placed(text_at(line, "who")))
+            add(sid + "/lines/" + lid + "/who", sid, "The line " + lid + " is said by someone who is not a person placed in the scene \"" + name + "\".",
+                "Name the placement of the person who says it (scene.get lists them).");
+          if (text_at(line, "text").find_first_not_of(" \t\r\n") == std::string::npos)
+            add(sid + "/lines/" + lid + "/text", sid, "The line " + lid + " has no words.", "Write what is said.");
+          for (const char *key : {"tone", "language"})
+            if (line.contains(key) && !line[key].is_string())
+              add(sid + "/lines/" + lid + "/" + key, sid, std::string("The ") + key + " of the line " + lid + " must be a text.", "Write it in words, or leave it out.");
+          if (line.contains("to") && !line["to"].is_null() && (!person_placed(text_at(line, "to")) || text_at(line, "to") == text_at(line, "who")))
+            add(sid + "/lines/" + lid + "/to", sid, "The line " + lid + " is said to someone who is not another person placed in the scene.",
+                "Name the placement of the one it is said to, or leave it out (the one the speaker faces).");
+        }
+    }
     std::map<std::string, std::string> shot_names;
     for (auto h = object_at(*s, "shots").begin(); h != object_at(*s, "shots").end(); ++h) {
       const std::string &hid = h.key();
@@ -712,6 +1029,13 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
         if (!ok)
           add(hid + "/span", hid, "The part of the action the shot \"" + shot + "\" shows must be [from, to], 0 to 1, from before to.",
               "Write [0, 0.5] for the first half of the scene's action; null for all of it.");
+      }
+      if (const auto lines = h->find("lines"); lines != h->end() && !lines->is_null()) {
+        bool ok = lines->is_array();
+        for (const json &l : ok ? *lines : json::array())
+          ok = ok && l.is_string() && std::find(line_ids.begin(), line_ids.end(), l.get<std::string>()) != line_ids.end();
+        if (!ok)
+          add(hid + "/lines", hid, "The lines of the shot \"" + shot + "\" must be IDs of the scene's lines.", "shot.update lines: [\"lin_…\"]; null for none.");
       }
       const auto cam = h->find("camera");
       if (cam == h->end() || !cam->is_object()) {

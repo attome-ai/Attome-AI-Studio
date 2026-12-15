@@ -39,7 +39,7 @@ tl::unexpected<Error> no_scene(const std::string &who) {
 // and the clip of its made sound.
 json listed_shot(const std::string &id, const json &shot, const json &scene, const json &cast) {
   json out = {{"id", id}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
-              {"prompt", shot.value("prompt", std::string())}, {"sound", shot.value("sound", json("none")).is_string() ? shot.value("sound", std::string("none")) : "none"}};
+              {"prompt", shot.value("prompt", std::string())}, {"sound", gen::shot_sound(scene, shot)}};
   for (const char *key : {"clip", "sound_clip"})
     if (shot.value(key, json()).is_string())
       out[key] = shot[key];
@@ -52,6 +52,13 @@ json listed_shot(const std::string &id, const json &shot, const json &scene, con
     out["span"] = shot["span"];
   if (const std::string action = gen::action_words(scene, shot, cast, 5.0); !action.empty())
     out["action"] = action; // the scene's action in its span, as words at 5 s
+  if (const json lines = gen::shot_lines(scene, shot); !lines.empty()) { // the lines it carries (Step 11), and the length they need
+    json ids = json::array();
+    for (const json &line : lines)
+      ids.push_back(line["id"]);
+    out["lines"] = std::move(ids);
+    out["line_seconds"] = gen::lines_seconds(lines);
+  }
   return out;
 }
 
@@ -113,7 +120,94 @@ json listed_scene(const std::string &id, const json &scene, const json &cast) {
       const json &shot = all[sid.get<std::string>()];
       shots.push_back(listed_shot(sid.get<std::string>(), shot, scene, cast));
     }
-  return {{"id", id}, {"name", scene.value("name", std::string())}, {"set", std::move(set)}, {"placements", std::move(placements)}, {"shots", std::move(shots)}};
+  json out = {{"id", id}, {"name", scene.value("name", std::string())}, {"set", std::move(set)}, {"placements", std::move(placements)}, {"shots", std::move(shots)}};
+  if (scene.value("lines", json()).is_array() && !scene["lines"].empty()) { // what is said (Step 11), with the names of who says it and to whom
+    json lines = json::array();
+    const auto name_of = [&](const std::string &pid) { return entry_of(object_at(object_at(scene, "placements"), pid.c_str()).value("entry", std::string())).value("name", std::string()); };
+    for (const json &line : scene["lines"]) {
+      json one = line;
+      one["who_name"] = name_of(line.value("who", std::string()));
+      if (const std::string to = gen::listener_of(scene, cast, line); !to.empty()) {
+        one["listener"] = to; // the one it is said to: its `to`, else the one the speaker faces
+        one["listener_name"] = name_of(to);
+      }
+      lines.push_back(std::move(one));
+    }
+    out["lines"] = std::move(lines);
+  }
+  return out;
+}
+
+// A person placed in the scene, by placement ID or by the name or ID of their cast entry (its first placement): who says a line, or
+// who it is said to (Step 11).
+Result<std::string> person_in(const json &scene, const json &cast, const json &given, const char *param) {
+  const json &placements = object_at(scene, "placements");
+  const auto person = [&](const json &p) { return object_at(cast, p.value("entry", std::string()).c_str()).value("kind", std::string("character")) == "character"; };
+  if (given.is_string()) {
+    const std::string what = given.get<std::string>();
+    if (placements.contains(what) && person(placements[what]))
+      return what;
+    if (const std::string chr = gen::cast_id(cast, what); !chr.empty())
+      for (auto p = placements.begin(); p != placements.end(); ++p)
+        if (p->value("entry", std::string()) == chr && person(*p))
+          return p.key();
+  }
+  return bad_param(param, "must be a person placed in the scene: a plc_ ID from scene.get, or the name of a person of the cast placed in it");
+}
+
+// A line laid over the line it was (or a new one): {who?, text?, tone?, language?, to?}; null takes tone, language or to away.
+Result<json> line_of(json line, const json &scene, const json &cast, const json &given) {
+  if (!given.is_object())
+    return bad_param("lines", "each must be {who, text, tone?, language?, to?}");
+  if (given.contains("who")) {
+    ATM_TRY(std::string who, person_in(scene, cast, given["who"], "who"));
+    line["who"] = who;
+  }
+  if (given.contains("text")) {
+    if (!given["text"].is_string() || given["text"].get<std::string>().find_first_not_of(" \t\r\n") == std::string::npos)
+      return bad_param("text", "must be the words that are said");
+    line["text"] = given["text"];
+  }
+  for (const char *key : {"tone", "language"})
+    if (given.contains(key)) {
+      if (given[key].is_null() || (given[key].is_string() && given[key].get<std::string>().empty()))
+        line.erase(key);
+      else if (!given[key].is_string())
+        return bad_param(key, "must be a text");
+      else
+        line[key] = given[key];
+    }
+  if (given.contains("to")) {
+    if (given["to"].is_null())
+      line.erase("to");
+    else {
+      ATM_TRY(std::string to, person_in(scene, cast, given["to"], "to"));
+      line["to"] = to;
+    }
+  }
+  if (!line.contains("who") || !line.contains("text"))
+    return bad_param("add_line", "each new line needs who (a person placed in the scene) and text");
+  if (line.contains("to") && line["to"] == line["who"])
+    return bad_param("to", "must be another person than the one who says the line");
+  return line;
+}
+
+// The lines a shot carries (Step 11): IDs of the scene's lines, kept in the scene's order.
+Result<json> lines_param(const json &scene, const json &given) {
+  if (!given.is_array())
+    return bad_param("lines", "must be a list of the scene's line IDs (scene.get lists them), or null for none");
+  for (const json &l : given) {
+    bool found = false;
+    for (const json &line : scene.value("lines", json::array()))
+      found = found || (l.is_string() && line.value("id", std::string()) == l.get<std::string>());
+    if (!found)
+      return world_error(l.dump() + " is not a line of the scene.", "scene.get lists its lines with their IDs.");
+  }
+  json ordered = json::array();
+  for (const json &line : scene.value("lines", json::array()))
+    if (std::find(given.begin(), given.end(), line["id"]) != given.end())
+      ordered.push_back(line["id"]);
+  return ordered;
 }
 
 // The set a scene names: a location of the cast, by name or ID. Empty for null.
@@ -286,6 +380,7 @@ Result<json> Engine::Impl::scene_update(const json &params) {
   const json &scene = scenes[id];
   const json &placements = object_at(scene, "placements");
   json ops = json::array();
+  std::vector<std::string> unplaced; // their lines go with them (Step 11)
   if (params.contains("name")) {
     if (!params["name"].is_string() || params["name"].get<std::string>().empty())
       return bad_param("name", "must be a text that is not empty");
@@ -311,11 +406,13 @@ Result<json> Engine::Impl::scene_update(const json &params) {
       size_t taken = 0;
       if (placements.contains(what)) {
         ops.push_back({{"op", "remove"}, {"path", what}});
+        unplaced.push_back(what);
         ++taken;
       } else if (const std::string chr = gen::cast_id(cast, what); !chr.empty()) {
         for (auto p = placements.begin(); p != placements.end(); ++p)
           if (p->value("entry", std::string()) == chr) {
             ops.push_back({{"op", "remove"}, {"path", p.key()}});
+            unplaced.push_back(p.key());
             ++taken;
           }
       }
@@ -366,14 +463,96 @@ Result<json> Engine::Impl::scene_update(const json &params) {
       ops.push_back({{"op", "add"}, {"path", id + "/placements/$new:p" + std::to_string(i)}, {"value", std::move(p)}});
     }
   }
+  // The scene's lines (Step 11): added, changed, taken away and moved, kept as one list; the shots lose the lines that go.
+  json lines = scene.value("lines", json()).is_array() ? scene["lines"] : json::array();
+  json added = json::array();
+  const auto line_at = [&](const json &given) -> long {
+    const std::string lid = given.is_string() ? given.get<std::string>() : given.is_object() ? given.value("line", std::string()) : std::string();
+    for (size_t i = 0; i < lines.size(); ++i)
+      if (lines[i].value("id", std::string()) == lid)
+        return long(i);
+    return -1;
+  };
+  const bool lines_asked = params.contains("add_line") || params.contains("update_line") || params.contains("remove_line") ||
+                           params.contains("move_line") || !unplaced.empty();
+  for (const char *key : {"add_line", "update_line", "remove_line", "move_line"})
+    if (params.contains(key) && !params[key].is_array())
+      return bad_param(key, "must be a list");
+  for (const json &given : params.value("update_line", json::array())) {
+    const long i = line_at(given);
+    if (i < 0)
+      return world_error("\"" + (given.is_object() ? given.value("line", std::string()) : given.dump()) + "\" is not a line of the scene " + scene.value("name", id) + ".",
+                         "scene.get lists its lines with their IDs.");
+    json changed = given;
+    changed.erase("line");
+    ATM_TRY(json line, line_of(lines[size_t(i)], scene, cast, changed));
+    lines[size_t(i)] = std::move(line);
+  }
+  for (const json &given : params.value("add_line", json::array())) {
+    json fresh = given.is_object() ? given : json();
+    const std::string after = fresh.is_object() ? fresh.value("after", std::string()) : std::string();
+    if (fresh.is_object())
+      fresh.erase("after");
+    ATM_TRY(json line, line_of(json{{"id", new_id("lin")}}, scene, cast, fresh));
+    added.push_back(line["id"]);
+    const long at = after.empty() ? -1 : line_at(json(after));
+    if (!after.empty() && at < 0)
+      return world_error("\"" + after + "\" is not a line of the scene " + scene.value("name", id) + ".", "Give after as a line's ID, or leave it out to add at the end.");
+    lines.insert(at < 0 ? lines.end() : lines.begin() + (at + 1), std::move(line));
+  }
+  for (const json &given : params.value("move_line", json::array())) {
+    const long i = line_at(given);
+    if (i < 0 || !given.is_object() || !given.value("index", json()).is_number_integer())
+      return bad_param("move_line", "each must be {line, index}: a line's ID and where it goes in the list, 0 the first");
+    json line = lines[size_t(i)];
+    lines.erase(lines.begin() + i);
+    const long to = std::clamp<long>(given["index"].get<long>(), 0, long(lines.size()));
+    lines.insert(lines.begin() + to, std::move(line));
+  }
+  std::vector<std::string> gone;
+  for (const json &given : params.value("remove_line", json::array())) {
+    const long i = line_at(given);
+    if (i < 0)
+      return world_error(given.dump() + " is not a line of the scene " + scene.value("name", id) + ".", "scene.get lists its lines with their IDs.");
+    gone.push_back(lines[size_t(i)]["id"]);
+    lines.erase(lines.begin() + i);
+  }
+  for (const std::string &pid : unplaced) // a person taken out of the scene takes their lines; a line said to them is said to whoever is faced
+    for (size_t i = lines.size(); i-- > 0;)
+      if (lines[i].value("who", std::string()) == pid) {
+        gone.push_back(lines[i]["id"]);
+        lines.erase(lines.begin() + long(i));
+      } else if (lines[i].value("to", std::string()) == pid)
+        lines[i].erase("to");
+  if (lines_asked && lines != scene.value("lines", json::array())) {
+    if (lines.empty())
+      ops.push_back({{"op", "remove"}, {"path", id + "/lines"}});
+    else
+      ops.push_back(set_field(id, scene, "lines", lines));
+    for (auto h = object_at(scene, "shots").begin(); h != object_at(scene, "shots").end(); ++h) {
+      if (!h->value("lines", json()).is_array())
+        continue;
+      json kept = json::array();
+      for (const json &l : (*h)["lines"])
+        if (std::find(gone.begin(), gone.end(), l.get<std::string>()) == gone.end())
+          kept.push_back(l);
+      if (kept != (*h)["lines"])
+        ops.push_back(kept.empty() ? json{{"op", "remove"}, {"path", h.key() + "/lines"}} : set_field(h.key(), *h, "lines", kept));
+    }
+  } else if (params.contains("add_line") || params.contains("update_line") || params.contains("remove_line") || params.contains("move_line")) {
+    if (ops.empty())
+      return world_error("Nothing to change.", "The lines are already so.");
+  }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, set, place, move or unplace.");
+    return world_error("Nothing to change.", "Give name, set, place, move, unplace, add_line, update_line, remove_line or move_line.");
   const std::string label = "Change the scene " + scene.value("name", id);
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", std::move(ops)}, {"label", label}}}}));
   json out = listed_scene(id, object_at(pr->doc.root(), "scenes")[id], object_at(pr->doc.root(), "cast"));
   out["revision"] = applied["revision"];
   if (applied.contains("id_map"))
     out["id_map"] = applied["id_map"];
+  if (!added.empty())
+    out["added_lines"] = std::move(added);
   return out;
 }
 
@@ -468,6 +647,11 @@ Result<json> Engine::Impl::shot_create(const json &params) {
       return bad_param("prompt", "must be a text: what happens in the shot");
     value["prompt"] = params["prompt"];
   }
+  if (params.contains("lines") && !params["lines"].is_null()) {
+    ATM_TRY(json lines, lines_param(scenes[sid], params["lines"]));
+    if (!lines.empty())
+      value["lines"] = std::move(lines);
+  }
   if (params.contains("sound")) {
     if (!shot_sound_ok(params["sound"]))
       return bad_param("sound", "must be \"none\" (the video model's sound muted), \"model\" (kept) or \"made\" (made from the picture by shot.sound)");
@@ -536,6 +720,17 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       return bad_param("prompt", "must be a text: what happens in the shot");
     ops.push_back(set_field(ref.shot, shot, "prompt", params["prompt"]));
   }
+  if (params.contains("lines")) { // the scene's lines it carries; null or [] for none
+    json lines = json::array();
+    if (!params["lines"].is_null()) {
+      ATM_TRY(json given, lines_param(scenes[ref.scene], params["lines"]));
+      lines = std::move(given);
+    }
+    if (!lines.empty())
+      ops.push_back(set_field(ref.shot, shot, "lines", std::move(lines)));
+    else if (shot.contains("lines"))
+      ops.push_back({{"op", "remove"}, {"path", ref.shot + "/lines"}});
+  }
   if (params.contains("sound")) {
     if (!shot_sound_ok(params["sound"]))
       return bad_param("sound", "must be \"none\" (the video model's sound muted), \"model\" (kept) or \"made\" (made from the picture by shot.sound)");
@@ -546,7 +741,7 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       ops.push_back(clip_gain_op(clip, *c->node, params["sound"] == "model" ? 0.0 : -96.0));
   }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, camera, camera_end, span, prompt or sound.");
+    return world_error("Nothing to change.", "Give name, camera, camera_end, span, prompt, lines or sound.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];

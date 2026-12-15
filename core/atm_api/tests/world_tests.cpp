@@ -828,6 +828,200 @@ TEST_CASE("world: people who move in a shot: the scene's action, a shot's part o
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("world: people who talk: the scene's lines, the ones a shot carries, the words from the 3D, the warnings and the cuts (Step 11)", "[world][gpu][gen]") {
+  // Two people a metre and a half apart who face each other; Mio has a voice sample, Ren has none.
+  const json cast = {{"chr_mio", {{"name", "Mio"}, {"kind", "character"}, {"voice", "cast/mio.wav"}}},
+                     {"chr_ren", {{"name", "Ren"}, {"kind", "character"}}},
+                     {"chr_ana", {{"name", "Ana"}, {"kind", "character"}}}};
+  json scene = {{"name", "Pier"},
+                {"placements", {{"plc_mio", {{"entry", "chr_mio"}, {"position", {-0.8, 0, 0}}, {"turn", 90}}},
+                                {"plc_ren", {{"entry", "chr_ren"}, {"position", {0.8, 0, 0}}, {"turn", -90}}}}},
+                {"lines", json::array({{{"id", "lin_1"}, {"who", "plc_mio"}, {"text", "You came back."}, {"tone", "quiet"}},
+                                       {{"id", "lin_2"}, {"who", "plc_ren"}, {"text", "I said I would."}},
+                                       {{"id", "lin_3"}, {"who", "plc_mio"}, {"text", "Sit with me."}}})}};
+  json two = {{"name", "Two"}, {"camera", {{"position", {0, 1.6, 3.5}}, {"target", {0, 1.2, 0}}, {"lens_mm", 35}}}, {"lines", {"lin_2", "lin_1"}}};
+  const json over = {{"name", "On Mio"}, {"camera", {{"position", {2.4, 1.6, 1.1}}, {"target", {-0.8, 1.4, 0}}, {"lens_mm", 35}}}, {"lines", {"lin_1"}}};
+  const json close = {{"name", "Close on Ren"}, {"camera", {{"position", {-0.3, 1.5, 0.6}}, {"target", {0.8, 1.5, 0}}, {"lens_mm", 50}}}, {"lines", {"lin_3"}}};
+  scene["shots"] = {{"sht_1", two}, {"sht_2", over}, {"sht_3", close}};
+  scene["shot_order"] = {"sht_1", "sht_2", "sht_3"};
+
+  // The lines a shot carries, in the scene's order; the length they need; who each is said to.
+  const json carried = atm::gen::shot_lines(scene, two);
+  REQUIRE(carried.size() == 2);
+  CHECK(carried[0]["id"] == "lin_1");
+  CHECK(atm::gen::lines_seconds(carried) == 4.5); // 7 words at 2.6 a second, 0.4 between, 1 more
+  CHECK(atm::gen::lines_seconds(json::array()) == 0.0);
+  CHECK(atm::gen::lines_seconds(json::array({{{"text", "Yes."}}})) == 4.0); // the shortest (FILM_LAB 64: in 3 s the line ends on the cut)
+  CHECK(atm::gen::shot_sound(scene, two) == "model");
+  CHECK(atm::gen::shot_sound(scene, json{{"name", "Quiet"}}) == "none");
+  CHECK(atm::gen::listener_of(scene, cast, scene["lines"][0]) == "plc_ren"); // the one she faces
+  CHECK(atm::gen::listener_of(scene, cast, json{{"who", "plc_mio"}}) == "plc_ren");
+
+  // The words. The two-shot: both seen, Mio on the left, each looks at the other.
+  json talk = atm::gen::shot_dialogue(scene, two, cast, 16.0 / 9.0);
+  INFO(talk.dump(2));
+  REQUIRE(talk["subjects"].size() == 2);
+  CHECK(talk["subjects"][0]["name"] == "Mio");
+  CHECK(talk["subjects"][0]["side"] == "left");
+  CHECK(talk["subjects"][1]["side"] == "right");
+  CHECK(talk["lines"][0] == json{{"subject", 1}, {"text", "You came back."}, {"tone", "quiet"}});
+  CHECK(talk["lines"][1]["subject"] == 2);
+  CHECK(talk["talk"] == "<Subject 1> looks at <Subject 2> and speaks to them. <Subject 2> looks at <Subject 1> and speaks to them.");
+  // Over Ren's shoulder: he is nearer the camera, at the edge of the frame and out of focus.
+  talk = atm::gen::shot_dialogue(scene, over, cast, 16.0 / 9.0);
+  CHECK(talk["talk"] == "<Subject 2> is at the right edge of the frame, nearer the camera and out of focus; <Subject 1> looks at <Subject 2> and speaks to them. "
+                       "<Subject 2> does not speak.");
+  // Close on Ren while Mio speaks behind the camera: her voice from off screen.
+  talk = atm::gen::shot_dialogue(scene, close, cast, 16.0 / 9.0);
+  REQUIRE(talk["subjects"].size() == 2);
+  CHECK(talk["subjects"][0]["name"] == "Ren");
+  CHECK(talk["subjects"][1]["in_frame"] == false);
+  CHECK(talk["talk"] == "The voice of <Subject 2> is heard from off screen; <Subject 2> is never seen in the picture, and <Subject 1> listens. <Subject 1> does not speak.");
+  CHECK(atm::gen::shot_dialogue(scene, json{{"name", "Quiet"}, {"camera", two["camera"]}}, cast, 16.0 / 9.0)["subjects"].empty());
+
+  // The warnings: Ren has no voice; a length too short or too long; facing away; too many lines.
+  auto warned = atm::gen::line_warnings(scene, two, cast, 0.0);
+  REQUIRE(warned.size() == 1);
+  CHECK(warned[0].find("Ren speaks but has no voice sample") == 0);
+  CHECK(atm::gen::line_warnings(scene, two, cast, 2.0).back().find("the last words will be cut") != std::string::npos);
+  CHECK(atm::gen::line_warnings(scene, two, cast, 12.0).back().find("made-up words") != std::string::npos);
+  json turned = scene;
+  turned["placements"]["plc_ren"]["turn"] = 90; // Ren looks away from her
+  warned = atm::gen::line_warnings(turned, two, cast, 0.0);
+  REQUIRE(warned.size() == 2);
+  CHECK(warned[1] == "Ren speaks to Mio but faces away from them. Turn Ren towards Mio, or say why in the prompt.");
+  json many = scene;
+  many["lines"].push_back({{"id", "lin_4"}, {"who", "plc_ren"}, {"text", "Yes."}});
+  CHECK(atm::gen::line_warnings(many, json{{"lines", {"lin_1", "lin_2", "lin_3", "lin_4"}}}, cast, 0.0)[0].find("carries 4 lines") != std::string::npos);
+
+  // Sharing the lines out: one run of a speaker in each shot, in order.
+  const json shared = atm::gen::split_lines(scene);
+  CHECK(shared["sht_1"] == json::array({"lin_1"}));
+  CHECK(shared["sht_2"] == json::array({"lin_2"})); // and On Mio's own lin_1 is taken away from it
+  CHECK(shared["sht_3"] == json::array({"lin_3"}));
+  json short_scene = scene;
+  short_scene["shot_order"] = {"sht_1", "sht_2"};
+  short_scene["shots"].erase("sht_3");
+  CHECK(atm::gen::split_lines(short_scene)["sht_1"] == json::array({"lin_1", "lin_2"})); // three runs over two shots
+
+  // The cuts: the same line in two shots in a row; the line between the two who talk (not the first two placed).
+  bool twice = false;
+  for (const json &c : atm::gen::scene_cuts(scene, cast, 16.0 / 9.0))
+    twice = twice || (c["kind"] == "line_twice" && c["after"] == "sht_2");
+  CHECK(twice);
+  json crossing = scene;
+  crossing["placements"]["plc_a_ana"] = {{"entry", "chr_ana"}, {"position", {0, 0, -12}}};
+  const json across = {{"name", "Across"}, {"camera", {{"position", {0, 1.6, -5}}, {"target", {0, 1.2, 0}}}}};
+  crossing["shots"] = json::object();
+  crossing["shots"]["sht_1"] = two;
+  crossing["shots"]["sht_2"] = across;
+  crossing["shot_order"] = {"sht_1", "sht_2"};
+  const auto line_cut = [&](const json &s) {
+    for (const json &c : atm::gen::scene_cuts(s, cast, 16.0 / 9.0))
+      if (c["kind"] == "line")
+        return c["text"].get<std::string>();
+    return std::string();
+  };
+  CHECK(line_cut(crossing).find("between Mio and Ren") != std::string::npos);
+  crossing["shots"]["sht_1"].erase("lines");
+  CHECK(line_cut(crossing).empty()); // no lines: the first two placed, Ana and Mio, and the cameras are on their line
+
+  // The rules.
+  std::vector<atm::gen::Problem> problems;
+  json bad = {{"scn_1", scene}};
+  bad["scn_1"]["lines"].push_back({{"id", "lin_1"}, {"who", "plc_ren"}, {"text", "Twice"}});
+  bad["scn_1"]["lines"].push_back({{"id", "lin_5"}, {"who", "plc_nobody"}, {"text", " "}, {"to", "plc_mio"}});
+  bad["scn_1"]["shots"]["sht_1"]["lines"] = {"lin_9"};
+  atm::gen::check_world(bad, cast, problems);
+  std::vector<std::string> paths;
+  for (const auto &p : problems)
+    paths.push_back(p.path);
+  CHECK(paths == std::vector<std::string>{"scn_1/lines", "scn_1/lines/lin_5/who", "scn_1/lines/lin_5/text", "sht_1/lines"});
+
+  // The Tools.
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-talk");
+  fs::create_directories(dir);
+  std::ofstream(dir / "mio.wav", std::ios::binary) << "voice-of-mio";
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mio"}, {"description", "a woman in a red coat"}, {"voice", (dir / "mio.wav").string()}});
+  ok(e, "character.create", {{"project", project}, {"name", "Ren"}, {"description", "a man in a grey jacket"}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Pier"},
+                         {"place", json::array({{{"entry", "Mio"}, {"position", {-0.8, 0, 0}}, {"turn", 90}},
+                                                {{"entry", "Ren"}, {"position", {0.8, 0, 0}}, {"turn", -90}}})}});
+  json added = ok(e, "scene.update", {{"project", project}, {"scene", "Pier"},
+                                      {"add_line", json::array({{{"who", "Mio"}, {"text", "You came back."}, {"tone", "quiet"}},
+                                                                {{"who", "Ren"}, {"text", "I said I would."}},
+                                                                {{"who", "Mio"}, {"text", "Sit with me."}}})}});
+  REQUIRE(added["added_lines"].size() == 3);
+  const std::string l1 = added["added_lines"][0], l2 = added["added_lines"][1], l3 = added["added_lines"][2];
+  REQUIRE(added["lines"].size() == 3);
+  CHECK(added["lines"][0]["who_name"] == "Mio");
+  CHECK(added["lines"][0]["listener_name"] == "Ren");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"add_line", json::array({{{"who", "Nobody"}, {"text", "Hi."}}})}}).rule == "E_PARAM");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"add_line", json::array({{{"who", "Mio"}, {"text", " "}}})}}).rule == "E_PARAM");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"add_line", json::array({{{"who", "Mio"}, {"text", "Hi."}, {"to", "Mio"}}})}}).rule == "E_PARAM");
+  json changed = ok(e, "scene.update", {{"project", project}, {"scene", "Pier"},
+                                        {"update_line", json::array({{{"line", l2}, {"tone", "tired"}}})},
+                                        {"move_line", json::array({{{"line", l3}, {"index", 0}}})}});
+  CHECK(changed["lines"][0]["id"] == l3);
+  CHECK(changed["lines"][2]["tone"] == "tired");
+  ok(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"move_line", json::array({{{"line", l3}, {"index", 9}}})}}); // to the end again
+  json shot = ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Two"}, {"prompt", "Dusk on the pier."}, {"camera", two["camera"]},
+                                    {"lines", {l2, l1}}});
+  CHECK(shot["lines"] == json::array({l1, l2}));
+  CHECK(shot["line_seconds"] == 4.5);
+  CHECK(shot["sound"] == "model");
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Two"}, {"lines", {"lin_nothing"}}}).rule == "G_WORLD");
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "On Mio"}, {"prompt", "Dusk on the pier."}, {"camera", over["camera"]}});
+  json check = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"check_only", true}, {"split_lines", true}, {"model", "attome-mock"}});
+  CHECK(check["lines"].size() == 2);
+  bool no_voice = false;
+  for (const json &w : check["warnings"])
+    no_voice = no_voice || w.get<std::string>().find("Ren speaks but has no voice sample") != std::string::npos;
+  CHECK(no_voice);
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Two"}})["lines"].size() == 2); // only checked
+  // Ren taken out: his line goes, from the scene and from the shot; Undo brings both back.
+  ok(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"unplace", {"Ren"}}});
+  CHECK(ok(e, "scene.get", {{"project", project}, {"scene", "Pier"}})["lines"].size() == 2);
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Two"}})["lines"] == json::array({l1}));
+  ok(e, "project.undo", {{"project", project}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Two"}})["lines"] == json::array({l1, l2}));
+  ok(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"remove_line", {l3}}});
+  CHECK(ok(e, "scene.get", {{"project", project}, {"scene", "Pier"}})["lines"].size() == 2);
+
+  // shot.generate: H3's dialogue prompt from the 3D, as long as the lines.
+  auto r = e.call("shot.render", {{"project", project}, {"shot", "Two"}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  REQUIRE(r);
+  const json made = ok(e, "shot.generate", {{"project", project}, {"shot", "Two"}, {"run", false}, {"model", "attome-mock"}});
+  CHECK(made["seconds"] == 4.5);
+  CHECK(made["sound"] == "model");
+  CHECK(made["lines"] == 2);
+  const json clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"];
+  const std::string words = clip["media_ref"]["inputs"]["prompt"];
+  INFO(words);
+  CHECK(words.find("subject_definitions:\n<Subject 1> is {Mio}") == 0);
+  CHECK(words.find("<Subject 2> is {Ren}") != std::string::npos);
+  CHECK(words.find("[Shot 1]: <Subject 1> is on the left of the frame") != std::string::npos); // the framing, with the subjects' tags
+  CHECK(words.find("<Subject 1> looks at <Subject 2> and speaks to them.") != std::string::npos);
+  CHECK(words.find("<Subject 1> says: <d>[English] You came back.</d> their tone is quiet.") != std::string::npos);
+  CHECK(words.find("Dusk on the pier.") != std::string::npos);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
   World w;
   // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.

@@ -510,6 +510,142 @@ void App::draw_placement_form() {
   ImGui::Dummy(ImVec2(0.0f, 10.0f));
 }
 
+std::vector<std::array<float, 6>> App::talk_lines(const json &scene, double t) const {
+  std::vector<std::array<float, 6>> out;
+  if (!scene.value("lines", json()).is_array())
+    return out;
+  const json &cast = object_in(doc_, "cast"), &placements = object_in(scene, "placements");
+  std::vector<std::pair<std::string, std::string>> pairs;
+  for (const json &line : scene["lines"]) {
+    const std::string who = line.value("who", std::string()), to = atm::gen::listener_of(scene, cast, line, t);
+    if (who.empty() || to.empty() || !placements.contains(who) || !placements.contains(to))
+      continue;
+    if (std::find(pairs.begin(), pairs.end(), std::make_pair(who, to)) != pairs.end() ||
+        std::find(pairs.begin(), pairs.end(), std::make_pair(to, who)) != pairs.end())
+      continue;
+    pairs.emplace_back(who, to);
+    const json a = atm::gen::placement_at(placements[who], t)["position"], b = atm::gen::placement_at(placements[to], t)["position"];
+    out.push_back({a[0].get<float>(), 0.0f, a[2].get<float>(), b[0].get<float>(), 0.0f, b[2].get<float>()});
+  }
+  return out;
+}
+
+// The scene's lines (Step 11): who says each, the words, the tone and to whom, in order; added, moved up or down, taken away. Each change
+// is a scene.update (one Undo); a shot says the ones it carries (the Shot panel).
+void App::draw_scene_lines(const json &scene) {
+  const json &cast = object_in(doc_, "cast");
+  std::vector<std::pair<std::string, std::string>> people; // placement, name
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
+    const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
+    if (!entry.empty() && entry.value("kind", std::string("character")) == "character")
+      people.emplace_back(p.key(), entry.value("name", p.key()));
+  }
+  const auto name_of = [&](const std::string &pid) {
+    for (const auto &[id, name] : people)
+      if (id == pid)
+        return name;
+    return std::string("?");
+  };
+  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::TextColored(hexv(look::fg3), "Lines (what they say, in order)");
+  if (people.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::fg3), "Place people in the scene to give them lines.");
+    ImGui::PopTextWrapPos();
+    return;
+  }
+  const json lines = scene.value("lines", json()).is_array() ? scene["lines"] : json::array();
+  const auto update = [this](json params) { pending_ = [this, params] { world_scene_update(params, "lines"); }; };
+  const float w = ImGui::GetContentRegionAvail().x;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const json &line = lines[i];
+    const std::string id = line.value("id", std::string()), who = line.value("who", std::string()), n = std::to_string(i);
+    ImGui::PushID(id.c_str());
+    ImGui::SetNextItemWidth(w * 0.42f);
+    if (ImGui::BeginCombo("##who", name_of(who).c_str())) {
+      for (const auto &[pid, name] : people) {
+        if (ImGui::Selectable(name.c_str(), pid == who) && pid != who)
+          update({{"update_line", json::array({{{"line", id}, {"who", pid}}})}});
+        ui_mark("line_who_pick:" + n + ":" + name);
+      }
+      ImGui::EndCombo();
+    }
+    ui_mark("line_who:" + n);
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::TextColored(hexv(look::fg3), "to");
+    ImGui::SameLine(0.0f, 6.0f);
+    const std::string to = line.value("to", std::string()), heard = atm::gen::listener_of(scene, cast, line);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##to", to.empty() ? (heard.empty() ? "nobody" : (name_of(heard) + " (faced)").c_str()) : name_of(to).c_str())) {
+      if (ImGui::Selectable("Whoever they face", to.empty()) && !to.empty())
+        update({{"update_line", json::array({{{"line", id}, {"to", nullptr}}})}});
+      for (const auto &[pid, name] : people)
+        if (pid != who) {
+          if (ImGui::Selectable(name.c_str(), pid == to) && pid != to)
+            update({{"update_line", json::array({{{"line", id}, {"to", pid}}})}});
+          ui_mark("line_to_pick:" + n + ":" + name);
+        }
+      ImGui::EndCombo();
+    }
+    ui_mark("line_to:" + n);
+    // The words and the tone, typed in; sent when the field is left.
+    auto &text = line_text_buf_[id];
+    if (line_text_active_ != id)
+      std::snprintf(text.data(), text.size(), "%s", line.value("text", std::string()).c_str());
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##text", "What they say", text.data(), text.size());
+    ui_mark("field:line_text:" + n);
+    if (ImGui::IsItemActive())
+      line_text_active_ = id;
+    else if (line_text_active_ == id)
+      line_text_active_.clear();
+    if (ImGui::IsItemDeactivatedAfterEdit() && text[0] && line.value("text", std::string()) != text.data())
+      update({{"update_line", json::array({{{"line", id}, {"text", std::string(text.data())}}})}});
+    auto &tone = line_tone_buf_[id];
+    if (line_tone_active_ != id)
+      std::snprintf(tone.data(), tone.size(), "%s", line.value("tone", std::string()).c_str());
+    ImGui::SetNextItemWidth(std::max(60.0f, w - 3.0f * 34.0f - 12.0f));
+    ImGui::InputTextWithHint("##tone", "Tone (quiet, warm, angry...)", tone.data(), tone.size());
+    ui_mark("field:line_tone:" + n);
+    if (ImGui::IsItemActive())
+      line_tone_active_ = id;
+    else if (line_tone_active_ == id)
+      line_tone_active_.clear();
+    if (ImGui::IsItemDeactivatedAfterEdit() && line.value("tone", std::string()) != tone.data())
+      update({{"update_line", json::array({{{"line", id}, {"tone", tone[0] ? json(std::string(tone.data())) : json(nullptr)}}})}});
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button(("line_up:" + n).c_str(), "Up", ImVec2(30.0f, ImGui::GetFrameHeight()), i > 0))
+      update({{"move_line", json::array({{{"line", id}, {"index", int(i) - 1}}})}});
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Said earlier");
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button(("line_down:" + n).c_str(), "Dn", ImVec2(30.0f, ImGui::GetFrameHeight()), i + 1 < lines.size()))
+      update({{"move_line", json::array({{{"line", id}, {"index", int(i) + 1}}})}});
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Said later");
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button(("line_remove:" + n).c_str(), "x", ImVec2(30.0f, ImGui::GetFrameHeight())))
+      update({{"remove_line", json::array({id})}});
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Take the line away (from its shots too)");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::PopID();
+  }
+  // A new line: said by the one who did not say the last line (a conversation goes back and forth).
+  if (soft_button("line_add", "Add a line", ImVec2(0.0f, 26.0f))) {
+    std::string who = people.front().first;
+    if (!lines.empty())
+      for (const auto &[pid, name] : people)
+        if (pid != lines.back().value("who", std::string())) {
+          who = pid;
+          break;
+        }
+    update({{"add_line", json::array({{{"who", who}, {"text", "..."}}})}});
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Then write the words; tick it in a shot (the Shot panel) to have it said there");
+}
+
 // Properties of the open scene when nothing in it is selected: its name, its set, and what it holds.
 void App::draw_scene_form() {
   const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
@@ -563,6 +699,7 @@ void App::draw_scene_form() {
       world_play_from_ = -1.0;
     ui_mark("field:world_action_t");
   }
+  draw_scene_lines(scene);
   if (shots > 0) {
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
     draw_scene_generate(world_scene_, "scene_generate");

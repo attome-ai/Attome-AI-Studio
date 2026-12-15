@@ -88,6 +88,11 @@ public:
   void set_cameras(std::vector<CameraMark> cameras);
   // Lines on the ground to draw (a person's walk from start to end): each from x0, y0, z0 to x1, y1, z1.
   void set_paths(std::vector<std::array<float, 6>> paths) { paths_ = std::move(paths); }
+  // Lines on the ground between two people who talk (Step 11): thin and grey, amber when `crossed` (a cut crosses the line).
+  void set_talk_lines(std::vector<std::array<float, 6>> lines, bool crossed) {
+    talk_lines_ = std::move(lines);
+    talk_crossed_ = crossed;
+  }
   // The viewport's own camera, to keep one per workspace and to look through a shot's camera.
   Orbit orbit() const;
   void set_orbit(const Orbit &o);
@@ -137,7 +142,8 @@ private:
   float target_[3] = {0.0f, 0.8f, 0.0f};
   float yaw_ = 0.5f, pitch_ = 0.3f, distance_ = 6.0f, fov_ = 0.8f;
   std::vector<CameraMark> cameras_;
-  std::vector<std::array<float, 6>> paths_;
+  std::vector<std::array<float, 6>> paths_, talk_lines_;
+  bool talk_crossed_ = false;
 
   // The picture: redrawn only when something it shows changed.
   SDL_Texture *texture_ = nullptr;

@@ -4,6 +4,7 @@
 // and camera. Every change is one of the engine's shot.* or scene.* Tools, so Undo takes it back.
 #include "app_support.hpp"
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <imgui.h>
@@ -711,6 +712,12 @@ void App::draw_shot_view() {
     std::vector<std::array<float, 6>> paths;
     scene_view_->set_items(scene_items(scene, without, atm::gen::action_time(shot, shot_move_t_), !shot_camera_view_, &paths));
     scene_view_->set_paths(std::move(paths));
+    // The line between the two who talk (Step 11): amber when the cut from the shot before crosses it.
+    bool crossed = false;
+    if (scene.value("lines", json()).is_array())
+      for (const json &c : atm::gen::scene_cuts(scene, object_in(doc_, "cast"), aspect))
+        crossed = crossed || (c.value("kind", std::string()) == "line" && c.value("after", std::string()) == selected_shot_);
+    scene_view_->set_talk_lines(talk_lines(scene, atm::gen::action_time(shot, shot_move_t_)), crossed);
   }
 
   // In the camera view the picture has the frame's shape, with dark bars round it; the free view fills the panel.
@@ -978,6 +985,62 @@ void App::draw_shot_move(const json &scene, const json &shot) {
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
 }
 
+// The lines this shot carries (Step 11): a box for each line of the scene; then who speaks to whom in it as the 3D has them, what will
+// not work, and the length the lines need (shot.generate makes the shot that long).
+void App::draw_shot_lines(const json &scene, const json &shot) {
+  const json lines = scene.value("lines", json()).is_array() ? scene["lines"] : json::array();
+  if (lines.empty())
+    return;
+  const json &cast = object_in(doc_, "cast"), &placements = object_in(scene, "placements");
+  const auto name_of = [&](const std::string &pid) {
+    return object_in(cast, object_in(placements, pid.c_str()).value("entry", std::string()).c_str()).value("name", std::string("?"));
+  };
+  const json carried = shot.value("lines", json()).is_array() ? shot["lines"] : json::array();
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  ImGui::TextColored(hexv(look::fg3), "Lines said in this shot");
+  ImGui::PushTextWrapPos(0.0f);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string id = lines[i].value("id", std::string());
+    bool on = std::find(carried.begin(), carried.end(), json(id)) != carried.end();
+    ImGui::PushID(id.c_str());
+    if (ImGui::Checkbox("##said", &on)) {
+      json now = json::array();
+      for (const json &l : lines)
+        if (l.value("id", std::string()) == id ? on : std::find(carried.begin(), carried.end(), l["id"]) != carried.end())
+          now.push_back(l["id"]);
+      pending_ = [this, now] {
+        json done;
+        if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"lines", now.empty() ? json(nullptr) : now}}, done))
+          refresh();
+      };
+    }
+    ui_mark("shot_line:" + std::to_string(i));
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::TextColored(hexv(on ? look::fg : look::fg3), "%s: %s", name_of(lines[i].value("who", std::string())).c_str(), lines[i].value("text", std::string()).c_str());
+    ImGui::PopID();
+  }
+  if (!carried.empty()) {
+    const double aspect = double(std::max(1, canvas_w_)) / double(std::max(1, canvas_h_));
+    const json talk = atm::gen::shot_dialogue(scene, shot, cast, aspect);
+    std::string words = talk.value("talk", std::string());
+    int n = 0;
+    for (const json &s : talk.value("subjects", json::array())) // <Subject N> back to the names, for people
+      for (const std::string tag = "<Subject " + std::to_string(++n) + ">"; words.find(tag) != std::string::npos;)
+        words.replace(words.find(tag), tag.size(), s.value("name", std::string()));
+    ImGui::TextColored(hexv(look::fg2), "%s", words.c_str());
+    ui_mark("shot_talk_words");
+    bool first = true;
+    for (const std::string &warn : atm::gen::line_warnings(scene, shot, cast, 0.0)) {
+      ImGui::TextColored(hexv(look::accent2), "%s", warn.c_str());
+      if (std::exchange(first, false))
+        ui_mark("shot_line_warning");
+    }
+    ImGui::TextColored(hexv(look::fg3), "Made %.1f s long, as the lines need", atm::gen::lines_seconds(atm::gen::shot_lines(scene, shot)));
+    ui_mark("shot_line_seconds");
+  }
+  ImGui::PopTextWrapPos();
+}
+
 // ---- the Shot panel: name, lens and camera ---------------------------------------------------------------------------------------------
 
 void App::draw_shot_properties() {
@@ -1109,6 +1172,7 @@ void App::draw_shot_properties() {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("0 is the start of the scene's action, 1 its end: each shot can show its own part of the walk");
   }
+  draw_shot_lines(scene, shot);
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   ImGui::TextColored(hexv(look::fg2), "Frame %d x %d (the Sequence)", canvas_w_, canvas_h_);
   ImGui::Dummy(ImVec2(0.0f, 8.0f));

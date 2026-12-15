@@ -591,7 +591,7 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   if (!decl || !decl->takes("start_image"))
     return bad_param("model", "must be a video model that starts from a picture (gen.models: accepts start_image)");
   const std::string name = w.shot.value("name", w.ref.shot);
-  const std::string sound = w.shot.value("sound", json("none")).is_string() ? w.shot.value("sound", std::string("none")) : "none";
+  const std::string sound = gen::shot_sound(w.scene, w.shot); // "model" for a shot with lines: the voices are the model's sound
 
   // 1. The first frame: the shot's own when it was made from this layout and these words (shot.frame), else a new one.
   const std::string layout = layout_hash(w);
@@ -618,10 +618,14 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   // A shot that moves: its camera (Step 9) or the people in it (Step 10). The moves in words, how it ends (the end's framing), and on
   // asking an end frame made from the end's guides with the first frame's seed, given to the video model as the picture to end on.
   const bool moves = gen::shot_moves(w.scene, w.shot);
-  const double seconds = params.value("seconds", 5.0);
+  // People who talk (Step 11): a shot with lines lasts as long as they take, unless seconds is given.
+  const json lines = gen::shot_lines(w.scene, w.shot);
+  const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : lines.empty() ? 5.0 : gen::lines_seconds(lines);
   const std::string move = gen::camera_move_words(w.shot, seconds), action = gen::action_words(w.scene, w.shot, w.cast, seconds);
   json warnings = json::array();
   for (const std::string &warn : gen::action_warnings(w.scene, w.shot, w.cast, seconds))
+    warnings.push_back(warn);
+  for (const std::string &warn : gen::line_warnings(w.scene, w.shot, w.cast, params.contains("seconds") ? seconds : 0.0))
     warnings.push_back(warn);
   json end_guides = json::object(), end_frame = json();
   if (moves) {
@@ -667,26 +671,88 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   std::string where = words.cast;
   if (moves && !end_words.cast.empty())
     where = (words.cast.empty() ? "" : "At the start: " + words.cast + "\n") + "At the end: " + end_words.cast;
-  const std::string clip_prompt = body + (where.empty() ? "" : "\n\n" + where);
+  std::string clip_prompt = body + (where.empty() ? "" : "\n\n" + where);
   std::vector<std::string> characters = words.characters;
   for (const std::string &id : end_words.characters)
     if (std::find(characters.begin(), characters.end(), id) == characters.end())
       characters.push_back(id);
-  const json link = {{"id", w.ref.shot}, {"layout", layout}};
+  // With lines: the structured prompt MiniMax H3 reads (gen.dialogue_prompt), its subjects the people in the frame and the speakers out of
+  // it, each with their pictures and their voice sample; who speaks to whom and where they are from the 3D (gen::shot_dialogue).
+  json voices = json::array(), dialogue = json::object();
+  if (!lines.empty()) {
+    const double aspect = guides.value("height", 0) > 0 ? double(guides.value("width", 16)) / double(guides["height"].get<int>()) : 16.0 / 9.0;
+    dialogue = gen::shot_dialogue(w.scene, w.shot, w.cast, aspect);
+    std::vector<std::pair<std::string, std::string>> tags; // a person's name, their <Subject N>
+    json subjects = json::array();
+    for (const json &one : dialogue["subjects"]) {
+      const std::string who = one.value("name", std::string());
+      tags.emplace_back(who, "<Subject " + std::to_string(subjects.size() + 1) + ">");
+      subjects.push_back({{"character", one.value("entry", std::string())},
+                          {"description", "{" + who + "}" + (one.value("in_frame", false) ? "" : ", heard from off screen and never seen in the picture")}});
+    }
+    const auto tagged = [&](std::string text) {
+      for (const auto &[who, tag] : tags) {
+        for (size_t at = text.find("{" + who + "}"); at != std::string::npos; at = text.find("{" + who + "}", at + tag.size()))
+          text.replace(at, who.size() + 2, tag);
+        const auto letter = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '{'; };
+        for (size_t at = text.find(who); at != std::string::npos; at = text.find(who, at + 1))
+          if ((at == 0 || !letter(text[at - 1])) && (at + who.size() >= text.size() || !letter(text[at + who.size()]))) {
+            text.replace(at, who.size(), tag);
+            at += tag.size() - 1;
+          }
+      }
+      return text;
+    };
+    std::string doing = tagged((words.poses.empty() ? "" : words.poses + " ") + action);
+    if (const std::string talk = dialogue.value("talk", std::string()); !talk.empty())
+      doing += (doing.empty() ? "" : " ") + talk;
+    const json spec = {{"project", w.project_ref}, {"setting", w.prompt}, {"subjects", subjects}, {"continuous", true},
+                       {"shots", json::array({{{"camera", tagged(where) + (move.empty() ? "" : " " + move)}, {"action", doing}, {"lines", dialogue["lines"]}}})}};
+    ATM_TRY(json written, gen_dialogue_prompt(spec));
+    clip_prompt = written.value("prompt", clip_prompt);
+    std::vector<std::string> spoken;
+    for (const json &id : written.value("characters", json::array()))
+      spoken.push_back(id.get<std::string>());
+    for (const std::string &id : characters) // a thing in the frame with pictures of its own, after the people
+      if (std::find(spoken.begin(), spoken.end(), id) == spoken.end())
+        spoken.push_back(id);
+    characters = std::move(spoken);
+    voices = written.value("voices", json::array());
+  }
+  json link = {{"id", w.ref.shot}, {"layout", layout}};
   std::string clip = w.shot.value("clip", json()).is_string() ? w.shot["clip"].get<std::string>() : std::string();
   const doc::NodeRef *existing = clip.empty() ? nullptr : w.pr->doc.find(clip);
   if (existing && existing->node->value("media_ref", json::object()).value("type", std::string()) != "workflow")
     existing = nullptr;
+  if (params.value("new_clip", false))
+    existing = nullptr; // a new clip (another version beside the one there is), with the cast and voices of now
   json answer = {{"shot", w.ref.shot}, {"first_frame", first}, {"frame_reused", reuse}, {"framing", guides.value("framing", std::string())}, {"move", move},
-                 {"action", action}, {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides}};
+                 {"action", action}, {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides},
+                 {"seconds", seconds}};
+  if (!lines.empty()) {
+    answer["lines"] = lines.size();
+    answer["talk"] = dialogue.value("talk", std::string());
+  }
+  // The people and voices a clip is made with stay its own (its Character nodes): kept on its link, to tell when the lines need others.
+  const json cast_used = {{"characters", characters}, {"voices", voices}};
+  const json had = existing ? existing->node->value("media_ref", json::object()).value("shot", json::object()).value("cast", json()) : json();
+  if (existing && !lines.empty() && had != cast_used)
+    warnings.push_back("The shot's clip was made with other people or voices than the shot's lines need now; it keeps those. "
+                       "To make it with the new ones, generate again with new_clip (the clip there is stays).");
+  link["cast"] = existing ? had : cast_used;
   if (!existing) {
     json create = {{"project", w.project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", first}, {"name", name},
                    {"shot_link", link}, {"label", "Generate the shot " + name}, {"with_audio", sound == "model"}};
     for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "at"})
       if (params.contains(key))
         create[key] = params[key];
-    if (!characters.empty() && decl->takes("references"))
+    if (!characters.empty() && decl->takes("references")) {
       create["characters"] = characters;
+      if (!lines.empty())
+        create["voices"] = voices; // only the ones who speak (an empty list: no voice sample, the model picks voices)
+    }
+    if (!params.contains("seconds") && !lines.empty())
+      create["seconds"] = seconds;
     if (!last.empty())
       create["end_image"] = last;
     ops.push_back({{"op", w.shot.contains("clip") ? "replace" : "add"}, {"path", w.ref.shot + "/clip"}, {"value", "$new:clip"}});
@@ -774,6 +840,23 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       scene_now["shots"][it.key()]["span"] = *it;
     }
   }
+  // split_lines (Step 11): the scene's lines shared out over the shots in order, a new speaker in a new shot where there are enough.
+  json shared_lines = json();
+  if (params.value("split_lines", false) && scene.value("lines", json()).is_array() && !scene["lines"].empty()) {
+    shared_lines = gen::split_lines(scene);
+    for (auto it = shared_lines.begin(); it != shared_lines.end(); ++it) {
+      const json &shot = scene["shots"][it.key()];
+      if (shot.value("lines", json::array()) == *it)
+        continue;
+      if (it->empty()) {
+        split_ops.push_back({{"op", "remove"}, {"path", it.key() + "/lines"}});
+        scene_now["shots"][it.key()].erase("lines");
+      } else {
+        split_ops.push_back(set_op(it.key(), shot, "lines", *it));
+        scene_now["shots"][it.key()]["lines"] = *it;
+      }
+    }
+  }
   json picked = scene_now; // the cuts between the shots that are made, in their order
   picked["shot_order"] = order;
   picked["shots"] = json::object();
@@ -785,13 +868,21 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
     names.push_back(scene["shots"][id].value("name", id));
   json answer = {{"scene", scene_id}, {"shots", names}, {"cuts", cuts}};
   json warnings = json::array();
-  for (const std::string &id : order)
-    for (const std::string &warn : gen::action_warnings(scene_now, scene_now["shots"][id], cast, params.value("seconds", 5.0)))
-      warnings.push_back("\"" + scene_now["shots"][id].value("name", id) + "\": " + warn);
+  for (const std::string &id : order) {
+    const json &shot = scene_now["shots"][id];
+    const double lines_need = gen::lines_seconds(gen::shot_lines(scene_now, shot));
+    const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : lines_need > 0.0 ? lines_need : 5.0;
+    for (const std::string &warn : gen::action_warnings(scene_now, shot, cast, seconds))
+      warnings.push_back("\"" + shot.value("name", id) + "\": " + warn);
+    for (const std::string &warn : gen::line_warnings(scene_now, shot, cast, params.contains("seconds") ? seconds : 0.0))
+      warnings.push_back("\"" + shot.value("name", id) + "\": " + warn);
+  }
   if (!warnings.empty())
     answer["warnings"] = warnings;
-  if (!split_ops.empty())
+  if (params.value("split_action", false))
     answer["spans"] = gen::split_action(scene);
+  if (!shared_lines.is_null())
+    answer["lines"] = shared_lines;
   if (params.value("check_only", false))
     return answer;
 
@@ -808,10 +899,10 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
     if ((job->kind == "gen.run" || job->kind == "scene.generate") && job->output == to_utf8(pr->dir) && job->state.load() == Job::running)
       return fail(ErrorCode::InvalidArgument, "G_BUSY", "This project is already being generated.", {}, "Follow it with jobs.get " + id + ", or stop it with jobs.cancel.");
   const std::string task = call_task.empty() ? "scene_" + new_id("t").substr(4) : call_task;
-  if (!split_ops.empty()) { // the spans first (the frames are made at their starts), in the task of what is made
+  if (!split_ops.empty()) { // the spans and lines first (the frames are made at their starts), in the task of what is made
     const std::string before = call_task;
     call_task = task;
-    auto split = project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", split_ops}, {"label", "Split the action over the shots"}}}});
+    auto split = project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", split_ops}, {"label", "Share the action and the lines over the shots"}}}});
     call_task = before;
     if (!split)
       return tl::unexpected(split.error());

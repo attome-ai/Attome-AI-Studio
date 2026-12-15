@@ -543,6 +543,7 @@ void App::draw_viewport() {
   const bool any_model = !items.empty();
   scene_view_->set_items(std::move(items));
   scene_view_->set_paths(std::move(paths));
+  scene_view_->set_talk_lines(in_scene ? talk_lines(scene, world_action_t_) : std::vector<std::array<float, 6>>{}, false);
 
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 avail = ImGui::GetContentRegionAvail();

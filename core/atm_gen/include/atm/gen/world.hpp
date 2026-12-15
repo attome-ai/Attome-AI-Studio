@@ -15,8 +15,11 @@
 //                                            "camera": {"position": [x, y, z], "target": [x, y, z], "lens_mm": 35},
 //                                            "camera_end"?: the same: where a camera that moves in the shot ends (Step 9),
 //                                            "span"?: [from, to]: the part of the scene's action the shot shows (0 to 1,
-//                                                     from < to; [0, 1] when left out)}},
-//                        "shot_order": ["sht_…", …]}},
+//                                                     from < to; [0, 1] when left out),
+//                                            "lines"?: ["lin_…", …]: the scene's lines this shot carries (Step 11)}},
+//                        "shot_order": ["sht_…", …],
+//                        "lines"?: [{"id": "lin_…", "who": "plc_…", "text": "…", "tone"?, "language"?, "to"?: "plc_…"}, …]:
+//                                  what the people say, in order (Step 11; to: who it is said to)}},
 //   "scene_order": ["scn_…", …]
 //   One entry may stand in a scene more than once (two chairs of one prop); each placement has its own ID.
 //   lens_mm is the focal length on a full-frame (36 x 24 mm) camera: 35 is a normal view, 85 a portrait, 18 wide.
@@ -92,16 +95,43 @@ std::vector<std::string> action_warnings(const json &scene, const json &shot, co
 // The spans that split the action over the shots of a scene in order: equal parts, {shot ID: [from, to]}.
 json split_action(const json &scene);
 
+// People who talk (Step 11). The scene's lines a shot carries, in the scene's order (IDs it names that are not lines are left out).
+json shot_lines(const json &scene, const json &shot);
+// The sound a shot keeps: its "sound" when set; else "model" when it carries lines (the voices are the model's sound), "none" when not.
+std::string shot_sound(const json &scene, const json &shot);
+// How long a shot with these lines should be: their words at 2.6 a second, 0.4 s between two lines and 1 s more, at least 4 s,
+// rounded up to half a second; 0 without lines. (A shot longer than its lines fills itself with made-up words: skill film.)
+double lines_seconds(const json &lines);
+// Who a line is said to: its `to`, else the other person in the scene the speaker faces most (within 90 degrees), else the
+// nearest other person; empty when the speaker is alone. Where they are is taken at the action's time `t` (Step 10).
+std::string listener_of(const json &scene, const json &cast, const json &line, double t = 0.0);
+// The talk in a shot, for the structured prompt MiniMax H3 reads (gen.dialogue_prompt), from where everyone is at the shot's start:
+//   {"subjects": [{"placement", "entry", "name", "in_frame", "side": "left" | "middle" | "right", "distance_m"}]: the people in the
+//                 frame, then the speakers who are not (heard from off screen), in this order as <Subject 1>, <Subject 2>, ...,
+//    "lines": [{"subject": N, "text", "tone"?, "language"?}],
+//    "talk": who looks at whom and speaks, a listener nearer the camera at the edge of the frame and out of focus, a listener out of
+//            the frame said by the side the speaker looks to, a voice from off screen, and who does not speak}.
+// Empty subjects and lines when the shot carries no lines.
+json shot_dialogue(const json &scene, const json &shot, const json &cast, double aspect);
+// What will not work in the shot's talk, in words for the user (nothing is refused): more than three lines, more than three
+// speakers, a speaker without a voice sample, a speaker who faces away from the one they talk to, lines longer than one shot of
+// the model (14 s), and with `seconds` over 0 (the length asked) a length too short or too long for the lines.
+std::vector<std::string> line_warnings(const json &scene, const json &shot, const json &cast, double seconds);
+// The lines shared out over the shots of a scene in order: runs of one speaker, so that a new speaker starts a new shot where
+// there are enough shots; {shot ID: [line IDs]} for every shot (an empty list for a shot that gets none).
+json split_lines(const json &scene);
+
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);
 
 // What is likely to look wrong at each cut between two neighbouring shots of a scene (in `shots_in_order`), for a frame
 // of this aspect. Each is {"before": shot ID, "after": shot ID, "kind", "text"}; kinds:
-//   "line": with two or more people placed, the two cameras on the two sides of the line through the first two of them (they
-//           swap sides on screen);
+//   "line": with two or more people placed, the two cameras on the two sides of the line between two of them (they swap sides
+//           on screen): the speaker and listener of the first line the two shots carry, else the first two people placed;
 //   "jump": the two cameras almost the same (under 0.5 m apart, lenses within 1.3 times, looking within 15 degrees);
 //   "missing": a person in the frame of the shot before, not in this one, and back in the shot after it;
-//   "repeat": both show a part of the scene's action where someone moves, the same part (their spans overlap): the walk twice.
+//   "repeat": both show a part of the scene's action where someone moves, the same part (their spans overlap): the walk twice;
+//   "line_twice": both carry the same line (Step 11): it is said twice.
 // Words for the user and the agent; nothing is refused.
 json scene_cuts(const json &scene, const json &cast, double aspect);
 

@@ -37,19 +37,36 @@ void App::draw_scene_generate(const std::string &scene_id, const std::string &ma
     ImGui::SetTooltip(busy ? "Another scene is being made" : "Make every shot of the scene in its order, one after another in the timeline");
 }
 
-void App::scene_generate_check(const std::string &scene_id, bool split) {
+void App::scene_generate_check(const std::string &scene_id, bool split, bool split_lines) {
   json checked;
-  if (!rpc("scene.generate", {{"project", project_path_}, {"scene", scene_id}, {"check_only", true}, {"split_action", split}}, checked))
+  if (!rpc("scene.generate", {{"project", project_path_}, {"scene", scene_id}, {"check_only", true}, {"split_action", split}, {"split_lines", split_lines}}, checked))
     return;
+  const bool fresh = scene_gen_ask_ != scene_id; // a new question: what is offered starts on when the cuts need it
   // Two shots that repeat the walk: the split is offered, on to start with (the cuts are checked again with it).
-  if (!split && scene_gen_ask_ != scene_id)
+  if (!split && fresh)
     for (const json &c : checked.value("cuts", json::array()))
       if (c.value("kind", std::string()) == "repeat") {
         scene_gen_split_ = true;
-        return scene_generate_check(scene_id, true);
+        return scene_generate_check(scene_id, true, split_lines);
       }
-  if (scene_gen_ask_ != scene_id && !split)
+  // Lines that no shot says, or one line said in two shots in a row: sharing the lines out is offered, on to start with (Step 11).
+  if (!split_lines && fresh) {
+    const json &scene = object_in(object_in(doc_, "scenes"), scene_id.c_str());
+    bool unsaid = scene.value("lines", json()).is_array() && !scene["lines"].empty();
+    for (auto h = object_in(scene, "shots").begin(); h != object_in(scene, "shots").end(); ++h)
+      unsaid = unsaid && !(h->value("lines", json()).is_array() && !(*h)["lines"].empty());
+    bool twice = false;
+    for (const json &c : checked.value("cuts", json::array()))
+      twice = twice || c.value("kind", std::string()) == "line_twice";
+    if (unsaid || twice) {
+      scene_gen_split_lines_ = true;
+      return scene_generate_check(scene_id, split, true);
+    }
+  }
+  if (fresh && !split)
     scene_gen_split_ = false;
+  if (fresh && !split_lines)
+    scene_gen_split_lines_ = false;
   scene_gen_check_ = std::move(checked);
   scene_gen_ask_ = scene_id;
 }
@@ -59,6 +76,8 @@ void App::scene_generate_start() {
   json params = {{"project", project_path_}, {"scene", scene_id}};
   if (scene_gen_split_)
     params["split_action"] = true;
+  if (scene_gen_split_lines_)
+    params["split_lines"] = true;
   if (!shot_model_.empty())
     params["model"] = shot_model_;
   json started;
@@ -154,9 +173,19 @@ void App::draw_scene_generate_ask() {
     bool split = scene_gen_split_;
     if (ImGui::Checkbox("Split the action over the shots (each shows its part, in order)", &split)) {
       scene_gen_split_ = split;
-      pending_ = [this, id = scene_gen_ask_, split] { scene_generate_check(id, split); };
+      pending_ = [this, id = scene_gen_ask_, split, lines = scene_gen_split_lines_] { scene_generate_check(id, split, lines); };
     }
     ui_mark("scene_generate:split");
+  }
+  // The scene has lines: share them over the shots in order, a new speaker in a new shot (Step 11).
+  if (const json &sc = object_in(object_in(doc_, "scenes"), scene_gen_ask_.c_str()); sc.value("lines", json()).is_array() && !sc["lines"].empty()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    bool share = scene_gen_split_lines_;
+    if (ImGui::Checkbox("Share the lines over the shots (a new speaker in a new shot)", &share)) {
+      scene_gen_split_lines_ = share;
+      pending_ = [this, id = scene_gen_ask_, split = scene_gen_split_, share] { scene_generate_check(id, split, share); };
+    }
+    ui_mark("scene_generate:split_lines");
   }
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   bool close = false;

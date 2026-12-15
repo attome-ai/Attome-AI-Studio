@@ -713,7 +713,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "shot of a scene shows the same blocking, which keeps cuts consistent.",
      R"({"type":"object","properties":{"project":{"type":"string","description":"Path of the .attome project folder, or its prj_ ID"}},"required":["project"]})",
      &Impl::scene_list},
-    {"scene.get", "world", false, "One scene, by its name or its scn_ ID: its set, placements and shots.",
+    {"scene.get", "world", false, "One scene, by its name or its scn_ ID: its set, placements, shots and lines (each with who says it and the listener).",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"}},"required":["project","scene"]})",
      &Impl::scene_get},
     {"scene.create", "world", true,
@@ -733,13 +733,20 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "Change a scene in one edit: name, set (null takes it away), place adds placements as in scene.create, move changes them "
      "({placement: plc_ ID, position?, turn?, pose?, end?}), unplace takes them out (a plc_ ID, or a cast entry: all of its placements). "
      "end: where a person is when the scene's action ends (laid over the end it has; null: they do not move). The action is everyone "
-     "going from start to end together: a walk, a turn, then the pose. Each shot shows a part of it (shot.update span).",
+     "going from start to end together: a walk, a turn, then the pose. Each shot shows a part of it (shot.update span). Lines (what the "
+     "people say, in order): add_line {who, text, tone?, language?, to?, after?} (who and to: a person placed, by plc_ ID or name; to "
+     "defaults to the one the speaker faces), update_line {line, ...}, remove_line [IDs], move_line {line, index}; a shot says the "
+     "ones it carries (shot.update lines). The answer lists added_lines.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},
        "name":{"type":"string"},"set":{"type":["string","null"]},
        "place":{"type":"array","description":"As in scene.create"},
        "move":{"type":"array","items":{"type":"object","properties":{"placement":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},
          "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]},"end":{"type":["object","null"],"description":"Where it is when the scene's action ends (Step 10): position?, turn?, pose?; it walks there, turns, then takes the pose","properties":{"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},"pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]}}}},"required":["placement"]}},
-       "unplace":{"type":"array","items":{"type":"string"}}},"required":["project","scene"]})",
+       "unplace":{"type":"array","items":{"type":"string"}},
+       "add_line":{"type":"array","items":{"type":"object","properties":{"who":{"type":"string"},"text":{"type":"string"},"tone":{"type":"string"},"language":{"type":"string"},"to":{"type":"string"},"after":{"type":"string","description":"A line's ID: add after it; default at the end"}},"required":["who","text"]}},
+       "update_line":{"type":"array","items":{"type":"object","properties":{"line":{"type":"string"},"who":{"type":"string"},"text":{"type":"string"},"tone":{"type":["string","null"]},"language":{"type":["string","null"]},"to":{"type":["string","null"]}},"required":["line"]}},
+       "remove_line":{"type":"array","items":{"type":"string"}},
+       "move_line":{"type":"array","items":{"type":"object","properties":{"line":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["line","index"]}}},"required":["project","scene"]})",
      &Impl::scene_update},
     {"scene.delete", "world", true, "Take a scene out of the project, with its placements and its shots.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"}},"required":["project","scene"]})",
@@ -760,19 +767,22 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
        "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
-         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"}},"required":["project","scene"]})",
+         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"},
+       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get"}},"required":["project","scene"]})",
      &Impl::shot_create},
     {"shot.update", "world", true,
      "Change a shot: name, prompt (what happens in it), camera (the parts given are laid over the camera it has), or sound (none, model or made; "
      "the clip made from the shot keeps its own sound for model and mutes it otherwise). camera_end: where a moving camera ends (laid over the "
      "end it has, or the start for a new one; null: a still camera); the path is straight, or an arc round the target when the target "
      "stays and so does the distance to it. span: [from, to], the part of the scene's action (its people's ends, scene.update) the shot "
-     "shows; null: all of it. shot.get answers move and action: the camera's move and the action in the shot, in words.",
+     "shows; null: all of it. lines: the scene's lines it carries (IDs; null for none): its sound is then model unless set, and "
+     "line_seconds the length they need. shot.get answers move and action: the camera's move and the action in the shot, in words.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
        "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
-         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"}},"required":["project","shot"]})",
+         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"},
+       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get; null for none"}},"required":["project","shot"]})",
      &Impl::shot_update},
     {"shot.delete", "world", true, "Take a shot out of its scene.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"}},"required":["project","shot"]})",
@@ -806,30 +816,31 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      &Impl::shot_sound},
     {"shot.generate", "world", true,
      "Make a shot's video from its 3D. The first frame is the shot's own (shot.frame) while the shot is unchanged, else one is made "
-     "(guides, then gen.image from the colour guide with the shot's prompt and where each one is and which way they face). Then the clip "
-     "that starts on it, the placed cast in the frame as its characters. The first time it adds the clip (named as the shot) and links "
-     "it to the shot; again, the same clip gets the frame and words and is made again: another Take, the earlier ones kept. prompt: what "
-     "happens (default: the shot's; given, kept on the shot). model: default H3 Singularity when ready. new_frame: make a new first "
-     "frame. image_model, strength: as gen.image (a new frame). The clip's own sound follows the shot's sound. run (default true): gen.run. "
-     "A shot that moves (camera_end; people with an end): the action and the camera's move in words (move_words: after, or first), "
-     "the end framing, warnings for what looks rushed; end_frame (a trial, off): an end picture as end_image.",
+     "(guides, then gen.image from the colour guide with the shot's prompt and where each one is). Then the clip that starts on it, the "
+     "placed cast in the frame as its characters. The first time it adds the clip (named as the shot) and links it to the shot; again, "
+     "the same clip is made again: another Take, the earlier ones kept (new_clip: a new clip beside it). prompt: what happens (default: "
+     "the shot's; given, kept on the shot). model: default H3 Singularity. new_frame: a new first frame. image_model, strength: as "
+     "gen.image. The clip's sound follows the shot's sound. run (default true): gen.run. A shot that moves (camera_end; people with "
+     "an end): the action and the move in words (move_words: after, or first), warnings for what looks rushed; end_frame (a trial, "
+     "off): an end picture. A shot with lines: H3's dialogue prompt from the 3D (who speaks to whom, the voices), seconds from the lines.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
-         "new_frame":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
+         "new_frame":{"type":"boolean"},"new_clip":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
      &Impl::shot_generate},
     {"scene.generate", "world", true,
      "Make every shot of a scene, in its order, as one job (jobs.get follows it all; jobs.cancel stops it). First frames that are "
      "missing or out of date are made (as shot.frame), then each shot's clip as shot.generate makes it, placed on the timeline right "
      "after the clip of the shot before (a clip already there stays), then one gen.run. One task: one project.undo whole_task takes it "
      "all back. Answers cuts: what may look wrong at each cut (line: the camera crosses the line between two people; jump: two cameras "
-     "almost the same; missing: a person gone for one shot; repeat: two shots show the same moving part of the action). split_action: "
-     "each shot its equal part of the action, in order. check_only: only the shots and the cuts, nothing made. shots: only these "
+     "almost the same; missing: a person gone for one shot; repeat: two shots show the same moving part of the action; line_twice: two "
+     "shots carry one line). split_action: each shot its equal part of the action, in order. split_lines: the lines shared over the "
+     "shots, a new speaker in a new shot. check_only: only the shots and the cuts, nothing made. shots: only these "
      "(names or IDs). new_frames: new first frames for all. seconds, megapixels, seed, model, end_frame, move_words: as shot.generate, for every shot.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string"},"shots":{"type":"array","items":{"type":"string"}},
          "model":{"type":"string"},"seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},
          "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"},"end_frame":{"type":"boolean"},
-         "split_action":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","scene"]})",
+         "split_action":{"type":"boolean"},"split_lines":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","scene"]})",
      &Impl::scene_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "

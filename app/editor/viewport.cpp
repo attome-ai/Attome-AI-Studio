@@ -20,13 +20,14 @@ using atm::gpu::Vec3;
 namespace {
 
 constexpr float kGap = 0.4f;           // metres between the entries in the lineup
-constexpr uint64_t kGridMesh = 1, kBoxMesh = 2, kPathMesh = 3, kCameraMesh = 16; // 16 + n: the n-th camera's frustum (model keys are above 255)
+constexpr uint64_t kGridMesh = 1, kBoxMesh = 2, kPathMesh = 3, kTalkMesh = 4, kCameraMesh = 16; // 16 + n: the n-th camera's frustum (model keys are above 255)
 constexpr float kPi = 3.14159265f;
 
 // The ground and the picked-out colour, as the picture shows them (the targets hold display values, not linear light).
 constexpr std::array<float, 4> kClear{0.071f, 0.086f, 0.122f, 1.0f};
 constexpr std::array<float, 4> kGridColour{0.20f, 0.23f, 0.29f, 1.0f};
 constexpr std::array<float, 4> kAccent{1.0f, 0.478f, 0.239f, 1.0f};
+constexpr std::array<float, 4> kTalk{0.55f, 0.6f, 0.7f, 1.0f}, kTalkCrossed{1.0f, 0.75f, 0.2f, 1.0f};
 constexpr std::array<float, 4> kCameraColour{0.62f, 0.68f, 0.78f, 1.0f};
 
 // The same camera for ImGuizmo, which works in OpenGL's terms: clip y up, depth -1..1.
@@ -438,6 +439,12 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     std::snprintf(one, sizeof one, "/%.3f %.3f %.3f %.3f %.3f %.3f", l[0], l[1], l[2], l[3], l[4], l[5]);
     key += one;
   }
+  key += talk_crossed_ ? "|talk!" : "|talk";
+  for (const auto &l : talk_lines_) {
+    char one[120];
+    std::snprintf(one, sizeof one, "/%.3f %.3f %.3f %.3f %.3f %.3f", l[0], l[1], l[2], l[3], l[4], l[5]);
+    key += one;
+  }
   if (drawn_key_ != key || !texture_) {
     ATM_PROFILE_SCOPE("ui.viewport.render");
     if (!raster_->has_mesh(kGridMesh))
@@ -484,6 +491,22 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
         d.mesh = kPathMesh;
         d.lit = false;
         d.color = kAccent;
+        items.push_back(d);
+      }
+    }
+    if (!talk_lines_.empty()) {
+      atm::gpu::MeshData m;
+      m.lines = true;
+      for (const auto &l : talk_lines_) {
+        const uint32_t at = uint32_t(m.positions.size() / 3);
+        m.positions.insert(m.positions.end(), {l[0], l[1] + 0.015f, l[2], l[3], l[4] + 0.015f, l[5]});
+        m.indices.insert(m.indices.end(), {at, at + 1});
+      }
+      if (raster_->set_mesh(kTalkMesh, m)) {
+        atm::gpu::DrawItem d;
+        d.mesh = kTalkMesh;
+        d.lit = false;
+        d.color = talk_crossed_ ? kTalkCrossed : kTalk;
         items.push_back(d);
       }
     }

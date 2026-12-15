@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -815,6 +815,113 @@ move and a walk can be combined, but it does not track them), things carried.
   in 2 of 2. A turn is not seen as such.
 - 10f: [world] test (70 checks); `ux_person_move.ps1`.
 - Not done: the World slider does not move the camera marks; ghosts are not drawn in the camera view (on purpose: it is the picture).
+
+## Step 11: people who talk (designed and built 2026-12-15)
+
+Today a shot made from the 3D is silent unless the prompt is written by hand. The film skill knows what makes dialogue work (a voice
+sample for each speaker, the listener at the edge of the frame, short lines, a new speaker starts with a cut), but the agent has to
+apply it by hand. The 3D already knows who is in the frame, where, and who faces whom, so it can write those words itself and
+check the cuts against the line between two people who talk (the 180-degree rule).
+
+### 11a: the data: the scene's lines, and the ones a shot carries
+- A scene may have `lines`: in order, [{id, who (a placement), text, tone?, language?, to? (a placement; default: the nearest other
+  person they face)}]. `scene.update` gains `add_line`, `update_line`, `remove_line` and `move_line`. These are checked: who and to
+  are people in the scene, and text is not empty.
+- A shot carries some of them: `lines` [ids] (default none: a silent shot). The same line may be carried by two shots (coverage);
+  the cut decides which one is heard, as with the action's span.
+- Its length: when `seconds` is not given, a shot with lines lasts as long as its lines take, plus 1 s (about 2.6 words a second,
+  at least 3 s), because a shot longer than its line fills itself with made-up words (skill film).
+
+### 11b: the words (shot.generate)
+- The prompt uses gen.dialogue_prompt's structure, which MiniMax H3 reads. The subjects are the people in the frame, from
+  shot.render's framing, each cited with its picture and its voice sample. A speaker outside the frame is said as "speaks off
+  screen" (the skill's cutaway rule).
+- From the 3D: where the listener is in the frame ("<Subject 2> at the right edge of the frame, out of focus; <Subject 1> looks at
+  <Subject 2> and speaks to her; <Subject 2> does not speak"), and whether the speaker faces the camera.
+- `voices` and `characters` are passed to gen.create_clip; a speaker without a voice sample gets a warning.
+- Warnings (nothing is refused):
+  - more than three lines in a 9 s shot;
+  - more than three speakers in one shot;
+  - a speaker who faces away from the one they speak to;
+  - a given `seconds` that is too short or too long for the lines.
+
+### 11c: the scene as a sequence (Steps 8 and 10, with the lines)
+- Two new cut kinds (words only, as in Step 8):
+  - "crosses the line": two shots in a row with their cameras on opposite sides of the line between the two people who talk;
+  - "line twice": two shots in a row carry the same line.
+- "Generate the scene" offers to share the lines out over the shots in order, with a new speaker starting a new shot where there
+  are enough shots. `scene.generate {split_lines: true}` does the same for the agent.
+
+### 11d: the editor
+- The scene form gets "Lines": who (a list of the people in the scene), the text, the tone, to whom; add, remove, and move up or
+  down.
+- The Shot panel gets checkboxes for the lines this shot carries, the words, the warnings in amber, and the suggested length.
+- World and Shot: a thin line on the ground between two people who talk; in the Shot view, the line turns amber when the camera
+  has crossed it relative to the shot before.
+
+### 11e: the lab (ComfyUI, no download)
+- The pier with two people (Mara and a second stand-in with a Krea 2 portrait), voice samples made with `voice.make`, and two
+  short lines each.
+- Three set-ups, 2 seeds each, about 8 videos of 5-7 s:
+  1. one wide two-shot;
+  2. a shot and its reverse from the 3D (each speaker with the other at the edge of the frame), the lines split;
+  3. the same with the second camera across the line.
+- Questions:
+  - Does the right mouth move?
+  - Are the words said as written (`asr.transcribe`)?
+  - Do the eyelines match across the cut?
+  - Does crossing the line read as wrong?
+
+### 11f: tests
+- [world]:
+  - lines kept and checked;
+  - the shot's lines, the subjects and who is out of the frame;
+  - the listener's side of the frame;
+  - the length from the lines;
+  - the warnings;
+  - both new cuts and split_lines;
+  - Undo.
+- UI: `ux_shot_lines.ps1`: add two lines, tick them in a shot, see the words and the length, see the crossed-line warning in
+  Generate the scene, then Ctrl+Z.
+
+Not in this step:
+- lip sync done after the video is made;
+- lines that run across a continue_from chain;
+- music;
+- a line said while the speaker walks (walks and lines can both be in a shot, but they are not timed together).
+
+### As built (2026-12-15)
+- 11a: a scene's `lines` [{id, who, text, tone?, language?, to?}] and a shot's `lines` [IDs], checked by G_WORLD (who and to are people
+  placed in the scene, the text not empty, the IDs unique; a shot's IDs are the scene's). `scene.update` add_line (who and to by placement or
+  cast name; after), update_line (null takes tone, language or to away), remove_line, move_line {line, index}; the answer has added_lines.
+  A line removed, or a person unplaced, goes from the shots too (a line said to the person unplaced is then said to whoever is faced).
+  `shot.create` / `shot.update` lines (kept in the scene's order; null or [] for none). scene.get lists the lines with who_name and the
+  listener (its `to`, else the person the speaker faces within 90 degrees, else the nearest: `gen::listener_of`); shot.get has lines and
+  line_seconds. `gen::shot_sound`: a shot with lines keeps the model's sound unless its sound is set.
+- 11a, the length: `gen::lines_seconds`, words at 2.6 a second, 0.4 s between lines, 1 s more, **at least 4 s** (the design said 3: in the
+  lab a 3 s shot ended its line on the cut).
+- 11b: `gen::shot_dialogue` (subjects in the frame, then the speakers out of it; each with its side of the frame; the lines by subject; the
+  talk words) and `gen::line_warnings` (more than three lines, more than three speakers, no voice sample, facing away, over 14 s, a length
+  given too short or 3 s too long). shot.generate with lines builds a gen.dialogue_prompt spec: the setting is the shot's prompt, the subjects
+  `{Name}` (with "heard from off screen and never seen in the picture" for one out of the frame), the shot's camera the framing with the names
+  turned into tags, the action the poses and the walk with tags and the talk, the lines; then the clip gets the dialogue's characters (and the
+  things in the frame with pictures after them) and `voices` (only who speaks). The answer has seconds, lines, talk. The clip's link keeps
+  the cast and voices it was made with; when the lines need others a warning says to use `new_clip` (a new clip beside the old one; the
+  old one keeps its Character nodes).
+- 11c: the "line" cut uses the pair who talk in the first line the two shots carry (else the first two placed); "line_twice" for one line in
+  two shots in a row. `scene.generate split_lines` shares runs of one speaker over the shots in order (`gen::split_lines`), set in the task of
+  what is made, like split_action; the answer has lines, and the warnings of each shot with its own length.
+- 11d: World's scene form has Lines (who, to whom "(faced)", the words, the tone, Up / Dn / x, Add a line said by the other person); a thin
+  grey line on the ground between the two who talk, in World and Shot, amber in Shot when the cut from the shot before crosses it
+  (`Viewport::set_talk_lines`). The Shot panel: a box per line of the scene, the talk in words with the names, the warnings in amber, "Made
+  4.5 s long, as the lines need". Generate the scene offers "Share the lines over the shots", on to start with when no shot carries a line or
+  one line is in two shots in a row.
+- A small fix met on the way: gen.dialogue_prompt's summary without a style read "A cinematic scene A single..." (a full stop added).
+- 11e (FILM_LAB 64): every line said word for word (10 of 10), the right mouth in the shot and its reverse (4 of 4), the reverse pair keeps
+  left and right, the crossed one swaps them (2 of 2). The listener at the edge is sharp more than out of focus. The two-shot's mouths are
+  too small at draft size to judge.
+- 11f: [world] test (91 checks); `ux_shot_lines.ps1`.
+- Not done: the editor does not offer new_clip (shot.generate does); a line's language has no field in the form (the Tool takes it).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

@@ -98,7 +98,7 @@ std::string dialogue_prompt(const json &spec, std::string &problem) {
 
   const std::string style = trimmed(text_of(spec, "style"));
   std::string summary = audios > 0 ? "[reference generation + audio reference]" : "[reference generation]";
-  summary += " " + (style.empty() ? std::string("A cinematic scene") : sentence(style));
+  summary += " " + (style.empty() ? std::string("A cinematic scene.") : sentence(style));
   if (spec.value("continuous", true))
     summary += " A single continuous shot from beginning to end, no cuts.";
   out += "\nsummary:\n" + summary + "\n";

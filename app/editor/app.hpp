@@ -736,6 +736,12 @@ private:
   // The handle moved a placement: its start, or its end when End is chosen.
   void place_moved(const json &scene, const std::string &pid, const float position[3], float turn);
   bool place_end_ = false;                // the placement form, the handle: the end of the walk (Step 10)
+  // People who talk (Step 11): a line on the ground between each speaker and the one they speak to, where they are at `t`.
+  std::vector<std::array<float, 6>> talk_lines(const json &scene, double t) const;
+  void draw_scene_lines(const json &scene);              // the scene form's Lines: who, the words, the tone, to whom
+  void draw_shot_lines(const json &scene, const json &shot); // the Shot panel: the lines it carries, the words, the length
+  std::map<std::string, std::array<char, 512>> line_text_buf_, line_tone_buf_; // a line's fields while typed in, by line ID
+  std::string line_text_active_, line_tone_active_;                            // the line whose field is being typed in
   float world_action_t_ = 0.0f;           // World: the point of the scene's action shown
   double world_play_from_ = -1.0;         // its Play: when it started; -1 when not playing
   // The model an entry is drawn by, into `item` (path, scale, up): its own, or a person's stand-in figure in `pose`
@@ -769,12 +775,13 @@ private:
   // "Generate the scene" (Step 8c, app_scene_gen.cpp): scene.generate as one job, asked about first.
   void draw_scene_generate(const std::string &scene_id, const std::string &mark);
   void draw_scene_generate_ask();
-  void scene_generate_check(const std::string &scene_id, bool split = false);
+  void scene_generate_check(const std::string &scene_id, bool split = false, bool split_lines = false);
   void scene_generate_start();
   void poll_scene_job(double now);
   std::string scene_gen_ask_;                 // the scene whose question is open
   json scene_gen_check_ = json::object();     // scene.generate check_only: its shots and cuts
   bool scene_gen_split_ = false;              // Generate the scene: split the action over the shots (Step 10)
+  bool scene_gen_split_lines_ = false;        // ... and share the lines over the shots (Step 11)
   std::string scene_job_, scene_job_scene_;   // the scene being made, and its job
   json scene_job_state_ = json::object();
   double next_scene_job_poll_ = 0.0;
