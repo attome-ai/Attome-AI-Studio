@@ -751,16 +751,23 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "Add a shot to a scene: a camera on its blocking. camera: position and target in metres (y up) and lens_mm, the focal length on a "
      "full-frame camera (35 normal, 85 portrait, 18 wide). What is not given is the default: 1.6 m high, 6 m in front (+z), looking at "
      "1.2 m above the middle, 35 mm. Without a name it is Shot N. prompt: what happens in the shot (shot.generate uses it). sound: none (default: "
-     "the video model's own sound muted, for a shot without lines), model (kept) or made (shot.sound makes it from the picture).",
+     "the video model's own sound muted, for a shot without lines), model (kept) or made (shot.sound makes it from the picture). camera_end: "
+     "where a camera that moves in the shot ends (as camera, laid over it); the move is said in words and drawn in the guides.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string","description":"Its name or its scn_ ID"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
+         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
+       "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","scene"]})",
      &Impl::shot_create},
     {"shot.update", "world", true,
      "Change a shot: name, prompt (what happens in it), camera (the parts given are laid over the camera it has), or sound (none, model or made; "
-     "the clip made from the shot keeps its own sound for model and mutes it otherwise).",
+     "the clip made from the shot keeps its own sound for model and mutes it otherwise). camera_end: where a moving camera ends (laid over the "
+     "end it has, or the start for a new one; null: a still camera); the path is straight, or an arc round the target when the target "
+     "stays and so does the distance to it. shot.get answers move: the move in words.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
+         "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
+       "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}}},"required":["project","shot"]})",
      &Impl::shot_update},
     {"shot.delete", "world", true, "Take a shot out of its scene.",
@@ -770,8 +777,10 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "Draw a shot's guides from its camera, as the Shot workspace's Camera view shows it: colour.png (each model in its colours, a person "
      "without a model as a stand-in figure in the placement's pose, plain light, a grey ground), depth.png (near is light) and one mask per placement (white where it is seen), in <project>/.attome/guides/<shot>/, "
      "written over each time. The answer lists each placement with how much of the frame it covers and its box in the frame (0..1), so you can "
-     "check who is in the shot and how big before generating. width and height: default the Sequence's frame.",
+     "check who is in the shot and how big before generating. width and height: default the Sequence's frame. at: a moving camera's "
+     "point (start, end, or 0 to 1), drawn in guides/<shot>/end or at_<t*1000>.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
+         "at":{"type":["string","number"]},
          "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
      &Impl::shot_render},
     {"shot.frame", "world", true,
@@ -797,11 +806,13 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "that starts on it, the placed cast in the frame as its characters. The first time it adds the clip (named as the shot) and links "
      "it to the shot; again, the same clip gets the frame and words and is made again: another Take, the earlier ones kept. prompt: what "
      "happens (default: the shot's; given, kept on the shot). model: default H3 Singularity when ready. new_frame: make a new first "
-     "frame. image_model, strength: as gen.image (a new frame). The clip's own sound follows the shot's sound. run (default true): gen.run.",
+     "frame. image_model, strength: as gen.image (a new frame). The clip's own sound follows the shot's sound. run (default true): gen.run. "
+     "A moving camera (camera_end): its move in words (move_words: after the action, default, or first) and its end framing; "
+     "end_frame (a trial, off): also an end picture from the end camera as end_image; the video may morph to it.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
-         "new_frame":{"type":"boolean"},"run":{"type":"boolean"}},"required":["project","shot"]})",
+         "new_frame":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
      &Impl::shot_generate},
     {"scene.generate", "world", true,
      "Make every shot of a scene, in its order, as one job (jobs.get follows it all; jobs.cancel stops it). First frames that are "
@@ -809,10 +820,11 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "after the clip of the shot before (a clip already there stays), then one gen.run. One task: one project.undo whole_task takes it "
      "all back. Answers cuts: what may look wrong at each cut (line: the camera crosses the line between two people; jump: two cameras "
      "almost the same; missing: a person gone for one shot). check_only: only the shots and the cuts, nothing made. shots: only these "
-     "(names or IDs). new_frames: new first frames for all. seconds, megapixels, seed, model: as shot.generate, for every shot.",
+     "(names or IDs). new_frames: new first frames for all. seconds, megapixels, seed, model, end_frame, move_words: as shot.generate, for every shot.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string"},"shots":{"type":"array","items":{"type":"string"}},
          "model":{"type":"string"},"seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},
-         "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"}},"required":["project","scene"]})",
+         "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"},"end_frame":{"type":"boolean"},
+         "move_words":{"type":"string","enum":["after","first"]}},"required":["project","scene"]})",
      &Impl::scene_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "

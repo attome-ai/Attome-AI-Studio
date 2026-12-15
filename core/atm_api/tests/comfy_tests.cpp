@@ -270,6 +270,17 @@ TEST_CASE("comfyui: continuation, voice, the final stage and the memory options 
   CHECK(server->graph["cond"]["inputs"]["ref_images.ref_image_0"] == json::array({"ref0", 0}));
   CHECK(server->graph["cond"]["inputs"]["ref_images.ref_image_1"] == json::array({"ref1", 0}));
   CHECK_FALSE(server->graph["cond"]["inputs"].contains("ref_audios.ref_audio_0"));
+  // With a start and an end picture (a moving shot, World Step 9): each a guide, the end at the last frame, chained.
+  json ends = pictured;
+  ends["start_image"] = (dir / "start.jpg").string();
+  ends["end_image"] = (dir / "start.jpg").string();
+  server->history_calls = 0;
+  REQUIRE(comfy.run(request({{"steps", 8}}, ends)));
+  CHECK(server->graph["end_guide"]["class_type"] == "MiniMaxH3AddGuide");
+  CHECK(server->graph["end_guide"]["inputs"]["frame_idx"] == -1);
+  CHECK(server->graph["end_guide"]["inputs"]["image"] == json::array({"last", 0}));
+  CHECK(server->graph["end_guide"]["inputs"]["positive"] == json::array({"start_guide", 0}));
+  CHECK(server->graph["guider"]["inputs"]["conditioning"] == json::array({"end_guide", 0}));
 
   // Two speakers: a voice sample for each, in the order they are given.
   json duet = base;

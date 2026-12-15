@@ -10,7 +10,8 @@
 //                        "set"?: "chr_…": the location entry of the cast it happens in,
 //                        "placements": {"plc_…": {"entry": "chr_…", "position": [x, y, z], "turn": degrees}},
 //                        "shots": {"sht_…": {"name": "Wide",
-//                                            "camera": {"position": [x, y, z], "target": [x, y, z], "lens_mm": 35}}},
+//                                            "camera": {"position": [x, y, z], "target": [x, y, z], "lens_mm": 35},
+//                                            "camera_end"?: the same: where a camera that moves in the shot ends (Step 9)}},
 //                        "shot_order": ["sht_…", …]}},
 //   "scene_order": ["scn_…", …]
 //   One entry may stand in a scene more than once (two chairs of one prop); each placement has its own ID.
@@ -50,6 +51,19 @@ std::string shot_layout(const json &scene, const json &shot, const json &cast);
 // A lens's vertical field of view in radians: its focal length on a full-frame camera, 36 mm across the frame's width,
 // for a frame of this aspect (width / height).
 double lens_fov_y(double lens_mm, double aspect);
+
+// A camera that moves in its shot: where it is at `t` (0 the start, `camera`; 1 the end, `camera_end`), as a camera
+// {position, target, lens_mm}. The path is straight, or an arc round the target when the target stays (within 5 cm) and the
+// distance to it on the ground stays within 10 % (an orbit does not cut through what it circles). The lens changes evenly in its
+// field of view. Without camera_end: `camera` (with the default's fields it lacks) at every t.
+json camera_at(const json &shot, double t);
+bool camera_moves(const json &shot);
+bool camera_arcs(const json &shot);
+
+// The move in the words of film, for a prompt: "The camera slowly pushes in and cranes up." Push in / pull back, track left /
+// right, crane up / down, arc round to the left / right, pan and tilt (it turns where it stands), zoom in / out (the lens);
+// "slowly" when it covers under 0.6 m (or 12 degrees) a second over `seconds`. Empty when the camera does not move.
+std::string camera_move_words(const json &shot, double seconds);
 
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);

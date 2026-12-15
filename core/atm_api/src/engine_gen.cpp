@@ -757,6 +757,14 @@ Result<json> Engine::Impl::gen_create_clip(const json &params) {
       return fail(ErrorCode::InvalidArgument, "G_SETTING", "This model or workflow cannot start from a picture.", {}, "Pick a model that accepts a start picture.");
     inputs["start_image"] = params["start_image"];
   }
+  // A picture to end on (a moving shot's end frame, shot.generate end_frame): the exposed end_image's value.
+  if (params.contains("end_image")) {
+    if (!params["end_image"].is_string() || !fs::is_regular_file(to_path(params["end_image"].get<std::string>())))
+      return bad_param("end_image", "must be the path of a picture file that exists");
+    if (!face.contains("end_image") || (decl && !decl->takes("end_image")))
+      return fail(ErrorCode::InvalidArgument, "G_SETTING", "This model or workflow cannot end on a picture.", {}, "Pick a model that accepts an end picture.");
+    inputs["end_image"] = params["end_image"];
+  }
   if (!start_reference.empty() && !gen::start_from(instance, start_reference, start_at, start_crop))
     return fail(ErrorCode::InvalidArgument, "G_SETTING", "This workflow has no start picture to start on a clip's last frame.", {},
                 "Use a workflow with a node that takes a start_image, exposed as \"start_image\".");

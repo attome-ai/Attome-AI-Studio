@@ -43,8 +43,11 @@ json listed_shot(const std::string &id, const json &shot) {
   for (const char *key : {"clip", "sound_clip"})
     if (shot.value(key, json()).is_string())
       out[key] = shot[key];
-  if (shot.value("frame", json()).is_object())
-    out["frame"] = shot["frame"];
+  for (const char *key : {"frame", "end_frame", "camera_end"})
+    if (shot.value(key, json()).is_object())
+      out[key] = shot[key];
+  if (gen::camera_moves(shot))
+    out["move"] = gen::camera_move_words(shot, 5.0);
   return out;
 }
 
@@ -404,6 +407,10 @@ Result<json> Engine::Impl::shot_create(const json &params) {
   }
   ATM_TRY(json camera, camera_of(gen::default_camera(), params.value("camera", json())));
   json value = {{"name", name}, {"camera", camera}};
+  if (params.contains("camera_end") && !params["camera_end"].is_null()) {
+    ATM_TRY(json end, camera_of(camera, params["camera_end"]));
+    value["camera_end"] = std::move(end);
+  }
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
       return bad_param("prompt", "must be a text: what happens in the shot");
@@ -451,6 +458,17 @@ Result<json> Engine::Impl::shot_update(const json &params) {
     ATM_TRY(json camera, camera_of(std::move(base), params["camera"]));
     ops.push_back(set_field(ref.shot, shot, "camera", std::move(camera)));
   }
+  // Where a moving camera ends: laid over the end there is, or over the start for a new one; null for a still camera.
+  if (params.contains("camera_end")) {
+    if (params["camera_end"].is_null()) {
+      if (shot.contains("camera_end"))
+        ops.push_back({{"op", "remove"}, {"path", ref.shot + "/camera_end"}});
+    } else {
+      json base = shot.value("camera_end", json()).is_object() ? shot["camera_end"] : gen::camera_at(shot, 0.0);
+      ATM_TRY(json end, camera_of(std::move(base), params["camera_end"]));
+      ops.push_back(set_field(ref.shot, shot, "camera_end", std::move(end)));
+    }
+  }
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
       return bad_param("prompt", "must be a text: what happens in the shot");
@@ -466,7 +484,7 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       ops.push_back(clip_gain_op(clip, *c->node, params["sound"] == "model" ? 0.0 : -96.0));
   }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, camera, prompt or sound.");
+    return world_error("Nothing to change.", "Give name, camera, camera_end, prompt or sound.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];

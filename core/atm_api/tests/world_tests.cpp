@@ -598,6 +598,100 @@ TEST_CASE("world: scene.generate makes a scene's shots in order, one after anoth
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("world: a camera that moves in its shot: the path, the move in words, the end guides and an end frame (Step 9)", "[world][gpu][gen]") {
+  using atm::gen::camera_at;
+  using atm::gen::camera_move_words;
+  const auto shot_of = [](json start, json end) { return json{{"camera", start}, {"camera_end", end}}; };
+  const auto cam = [](json p, json t, double lens = 35.0) { return json{{"position", p}, {"target", t}, {"lens_mm", lens}}; };
+  // The path: straight, half way at the middle; an arc round the target keeps its distance on the ground.
+  const json push = shot_of(cam({0, 1.6, 6}, {0, 1.2, 0}), cam({0, 1.6, 3.5}, {0, 1.2, 0}));
+  CHECK(camera_at(push, 0.5)["position"] == json::array({0.0, 1.6, 4.75}));
+  CHECK(camera_at(push, 0.0)["position"] == json::array({0.0, 1.6, 6.0}));
+  CHECK_FALSE(atm::gen::camera_arcs(push));
+  const json arc = shot_of(cam({0, 1.5, 4}, {0, 1, 0}), cam({4, 1.5, 0}, {0, 1, 0}));
+  CHECK(atm::gen::camera_arcs(arc));
+  const json mid = camera_at(arc, 0.5)["position"];
+  CHECK(std::abs(std::hypot(mid[0].get<double>(), mid[2].get<double>()) - 4.0) < 0.01);
+  CHECK(std::abs(mid[0].get<double>() - mid[2].get<double>()) < 0.01); // 45 degrees round
+  const json zoom = shot_of(cam({0, 1.6, 6}, {0, 1.2, 0}, 35), cam({0, 1.6, 6}, {0, 1.2, 0}, 70));
+  const double half = camera_at(zoom, 0.5)["lens_mm"];
+  CHECK(half > 35.0);
+  CHECK(half < 52.5); // the field of view changes evenly, not the focal length
+  CHECK(camera_at(json{{"camera", cam({1, 2, 3}, {0, 1, 0})}}, 0.7)["position"] == json::array({1, 2, 3})); // still
+  // The words.
+  CHECK(camera_move_words(push, 5.0) == "The camera slowly pushes in.");
+  CHECK(camera_move_words(push, 2.0) == "The camera pushes in.");
+  CHECK(camera_move_words(shot_of(cam({0, 1.6, 6}, {0, 1.2, 0}), cam({0, 3.0, 4}, {0, 1.2, 0})), 5.0) == "The camera slowly pushes in and cranes up.");
+  CHECK(camera_move_words(arc, 5.0).find("arcs round to the right") != std::string::npos);
+  CHECK(camera_move_words(shot_of(cam({4, 1.5, 0}, {0, 1, 0}), cam({0, 1.5, 4}, {0, 1, 0})), 5.0).find("arcs round to the left") != std::string::npos);
+  CHECK(camera_move_words(shot_of(cam({0, 1.6, 6}, {0, 1.2, 0}), cam({0, 1.6, 6}, {2, 1.2, 0})), 5.0) == "The camera slowly pans right.");
+  CHECK(camera_move_words(shot_of(cam({0, 1.6, 6}, {0, 1.2, 0}), cam({-2, 1.6, 6}, {-2, 1.2, 0})), 5.0) == "The camera slowly tracks left.");
+  CHECK(camera_move_words(zoom, 5.0) == "The camera slowly zooms in.");
+  CHECK(camera_move_words(json{{"camera", cam({0, 1, 2}, {0, 1, 0})}}, 5.0).empty());
+
+  // The Tools: camera_end kept over the start, said in words, checked, taken away; a new layout.
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-move");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  std::vector<uint8_t> grey(64 * 64 * 4, 150);
+  REQUIRE(atm::media::write_png((dir / "mio_face.png").string(), grey.data(), 64, 64));
+  ok(e, "character.create", {{"project", project}, {"name", "Mio"}, {"description", "a woman in a red coat"}, {"references", json::array({(dir / "mio_face.png").string()})}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Pier"}, {"place", json::array({{{"entry", "Mio"}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Push"}, {"prompt", "Mio waits."}, {"camera", cam({0, 1.5, 6}, {0, 1.0, 0})}});
+  const std::string layout_still = atm::gen::shot_layout(json::object(), ok(e, "shot.get", {{"project", project}, {"shot", "Push"}}), json::object());
+  json got = ok(e, "shot.update", {{"project", project}, {"shot", "Push"}, {"camera_end", {{"position", {0, 1.5, 3.5}}}}});
+  CHECK(got["camera_end"]["target"] == json::array({0.0, 1.0, 0.0})); // laid over the start
+  CHECK(got["move"] == "The camera slowly pushes in.");
+  CHECK(atm::gen::shot_layout(json::object(), ok(e, "shot.get", {{"project", project}, {"shot", "Push"}}), json::object()) != layout_still);
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Push"}, {"camera_end", {{"lens_mm", 2}}}}).rule == "E_PARAM");
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Push"}, {"camera_end", {{"position", {0, 1.0, 0}}}}}).rule == "G_WORLD"); // on its target
+  ok(e, "project.undo", {{"project", project}}); // the move undone: a still camera
+  CHECK_FALSE(ok(e, "shot.get", {{"project", project}, {"shot", "Push"}}).contains("camera_end"));
+  ok(e, "project.redo", {{"project", project}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Push"}}).contains("camera_end"));
+
+  // The guides at the end: nearer, so Mio covers more of the frame; a picture of its own.
+  auto start = e.call("shot.render", {{"project", project}, {"shot", "Push"}});
+  if (!start && start.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << start.error().message);
+    return;
+  }
+  REQUIRE(start);
+  const json end = ok(e, "shot.render", {{"project", project}, {"shot", "Push"}, {"at", "end"}});
+  CHECK(end["colour"] != (*start)["colour"]);
+  CHECK(end["placements"][0]["covers"].get<double>() > (*start)["placements"][0]["covers"].get<double>() * 1.5);
+  CHECK(err(e, "shot.render", {{"project", project}, {"shot", "Push"}, {"at", 2}}).rule == "E_PARAM");
+
+  // shot.generate: the move after the action, how it starts and ends, and the end frame as the clip's end picture.
+  const json made = ok(e, "shot.generate", {{"project", project}, {"shot", "Push"}, {"seconds", 0.5}, {"run", false}, {"end_frame", true}});
+  CHECK(made["move"] == "The camera pushes in."); // 2.5 m in half a second
+  const json shot = ok(e, "shot.get", {{"project", project}, {"shot", "Push"}});
+  REQUIRE(shot["end_frame"].is_object());
+  CHECK(fs::is_regular_file(u8path(shot["end_frame"]["path"].get<std::string>())));
+  const json clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"];
+  CHECK(clip["media_ref"]["inputs"]["end_image"] == shot["end_frame"]["path"]);
+  const std::string words = clip["media_ref"]["inputs"]["prompt"];
+  CHECK(words.find("Mio waits. The camera pushes in.") == 0);
+  CHECK(words.find("At the start: {Mio}") != std::string::npos);
+  CHECK(words.find("At the end: {Mio}") != std::string::npos);
+  // The move's words first; without end_frame the end picture goes.
+  ok(e, "shot.generate", {{"project", project}, {"shot", "Push"}, {"seconds", 0.5}, {"run", false}, {"move_words", "first"}});
+  const json again = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"];
+  CHECK(again["media_ref"]["inputs"]["prompt"].get<std::string>().find("The camera pushes in. Mio waits.") == 0);
+  CHECK_FALSE(again["media_ref"]["inputs"].contains("end_image"));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
   World w;
   // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.

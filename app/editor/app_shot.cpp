@@ -134,6 +134,9 @@ void App::shot_select(const std::string &scene, const std::string &shot) {
   if (selected_shot_ != shot) {
     shot_flying_ = false;
     shot_lens_active_ = shot_cam_active_ = shot_name_active_ = false;
+    shot_cam_end_ = false;
+    shot_move_t_ = 0.0f;
+    shot_move_play_from_ = -1.0;
   }
   shot_scene_ = scene;
   selected_shot_ = shot;
@@ -149,11 +152,20 @@ void App::shot_new(const std::string &scene) {
   say("Added \"" + made.value("name", std::string()) + "\". Move the view to frame it: it is the shot's camera.", false, true);
 }
 
+// The camera the fields and the handle edit: the start, or the end of a camera that moves when End is chosen.
+json App::shot_camera_edited(const json &shot) const {
+  return atm::gen::camera_at(shot, shot_cam_end_ && atm::gen::camera_moves(shot) ? 1.0 : 0.0);
+}
+
 void App::shot_set_camera(json camera) {
   if (selected_shot_.empty())
     return;
+  const json &shot = object_in(object_in(object_in(object_in(doc_, "scenes"), shot_scene_.c_str()), "shots"), selected_shot_.c_str());
+  const bool end = shot_cam_end_ && atm::gen::camera_moves(shot);
+  shot_move_t_ = end ? 1.0f : 0.0f; // the view shows the end that is edited
+  shot_move_play_from_ = -1.0;
   json done;
-  if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"camera", std::move(camera)}}, done))
+  if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {end ? "camera_end" : "camera", std::move(camera)}}, done))
     refresh();
 }
 
@@ -616,6 +628,12 @@ void App::draw_shots_panel() {
       dl->AddText(ImVec2(p.x + 18.0f, p.y + rh * 0.5f - text_size(shown.c_str()).y * 0.5f), hex(selected ? look::fg : look::fg2), shown.c_str());
       ImGui::PopFont();
       dl->AddText(ImVec2(p.x + row_w - text_size(lens).x - 10.0f, p.y + rh * 0.5f - text_size(lens).y * 0.5f), hex(look::fg3), lens);
+      if (atm::gen::camera_moves(*shot)) { // a camera that moves: an arrow before the lens
+        const float ax = p.x + row_w - text_size(lens).x - 26.0f, ay = p.y + rh * 0.5f;
+        dl->AddLine(ImVec2(ax - 6.0f, ay), ImVec2(ax + 5.0f, ay), hex(look::accent2), 1.5f);
+        dl->AddTriangleFilled(ImVec2(ax + 8.0f, ay), ImVec2(ax + 3.0f, ay - 4.0f), ImVec2(ax + 3.0f, ay + 4.0f), hex(look::accent2));
+        ui_mark("shot_moves:" + mark_of(name) + "/" + mark_of(label));
+      }
       ImGui::PopID();
     }
     if (shots.empty()) {
@@ -673,8 +691,18 @@ void App::draw_shot_view() {
     ImGui::End();
     return;
   }
-  const json camera = shot.value("camera", json::object());
-  const double lens = shot_lens_active_ ? double(shot_lens_edit_) : camera.value("lens_mm", 35.0);
+  const bool moves = atm::gen::camera_moves(shot);
+  if (shot_move_play_from_ >= 0.0) { // Play: the move in five seconds, then back to the end that is edited
+    const double t = (ImGui::GetTime() - shot_move_play_from_) / 5.0;
+    shot_move_t_ = float(std::min(1.0, t));
+    if (t >= 1.25) {
+      shot_move_play_from_ = -1.0;
+      shot_move_t_ = shot_cam_end_ ? 1.0f : 0.0f;
+    }
+  }
+  const json camera = atm::gen::camera_at(shot, moves ? shot_move_t_ : 0.0);
+  const bool at_edited_end = !moves || shot_move_t_ == (shot_cam_end_ ? 1.0f : 0.0f);
+  const double lens = shot_lens_active_ && at_edited_end ? double(shot_lens_edit_) : camera.value("lens_mm", 35.0);
   const float aspect = float(std::max(1, canvas_w_)) / float(std::max(1, canvas_h_));
   int without = 0;
   use_view(shot_camera_view_ ? 2 : 1);
@@ -708,12 +736,23 @@ void App::draw_shot_view() {
     for (const auto &[hid, s] : shots_in_order(scene)) {
       CameraMark m;
       m.id = hid;
-      const json c = s->value("camera", json::object());
+      const bool mine = hid == selected_shot_;
+      const json c = mine ? shot_camera_edited(*s) : s->value("camera", json::object());
       if (!point_of(c, "position", m.position) || !point_of(c, "target", m.target))
         continue;
-      m.fov_y = shot_fov_y(hid == selected_shot_ ? lens : c.value("lens_mm", 35.0));
+      m.fov_y = shot_fov_y(mine ? (shot_lens_active_ ? double(shot_lens_edit_) : c.value("lens_mm", 35.0)) : c.value("lens_mm", 35.0));
       m.aspect = aspect;
       marks.push_back(m);
+      if (mine && atm::gen::camera_moves(*s)) { // the other end of its move: a click on it edits that end
+        CameraMark other;
+        other.id = hid + (shot_cam_end_ ? "/start" : "/end");
+        const json o = atm::gen::camera_at(*s, shot_cam_end_ ? 0.0 : 1.0);
+        if (point_of(o, "position", other.position) && point_of(o, "target", other.target)) {
+          other.fov_y = shot_fov_y(o.value("lens_mm", 35.0));
+          other.aspect = aspect;
+          marks.push_back(other);
+        }
+      }
     }
     scene_view_->set_cameras(std::move(marks));
   }
@@ -823,8 +862,13 @@ void App::draw_shot_view() {
       world_select(placements[ev.picked].value("entry", std::string()));
       selected_placement_ = ev.picked;
       shot_camera_picked_ = false;
-    } else { // a camera
-      shot_select(shot_scene_, ev.picked);
+    } else { // a camera, or the other end of the selected one's move
+      const size_t slash = ev.picked.find('/');
+      shot_select(shot_scene_, ev.picked.substr(0, slash));
+      if (slash != std::string::npos) {
+        shot_cam_end_ = ev.picked.substr(slash + 1) == "end";
+        shot_move_t_ = shot_cam_end_ ? 1.0f : 0.0f;
+      }
       selected_placement_.clear();
       shot_camera_picked_ = true;
     }
@@ -855,6 +899,75 @@ void App::draw_shot_view() {
   ImGui::End();
 }
 
+// A camera that moves: Add a move, or Start / End (which one the fields and the handle edit), No move, the move in words, and a slider
+// and Play that show the move in the camera view.
+void App::draw_shot_move(const json &shot) {
+  if (!atm::gen::camera_moves(shot)) {
+    if (soft_button("shot_move_add", "Add a move", ImVec2(0.0f, 28.0f)))
+      pending_ = [this, start = atm::gen::camera_at(shot, 0.0)] {
+        // The end, to start with: a third of the way nearer to what it looks at; then moved like the start.
+        const json p = start["position"], t = start["target"];
+        json end = json::array();
+        for (int i = 0; i < 3; ++i)
+          end.push_back(r3(float(p[i].get<double>() + (t[i].get<double>() - p[i].get<double>()) / 3.0)));
+        json done;
+        if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"camera_end", {{"position", end}}}}, done)) {
+          refresh();
+          shot_cam_end_ = true;
+          shot_move_t_ = 1.0f;
+          say("The camera now moves in the shot: this is where it ends. Move it like the start; Start goes back to the start.", false, true);
+        }
+      };
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Give the camera a place to end: it moves there during the shot");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    return;
+  }
+  if (soft_button("shot_cam_start", "Start", ImVec2(70.0f, 28.0f), true, !shot_cam_end_)) {
+    shot_cam_end_ = false;
+    shot_move_t_ = 0.0f;
+    shot_move_play_from_ = -1.0;
+    shot_lens_active_ = shot_cam_active_ = false;
+  }
+  ImGui::SameLine(0.0f, 4.0f);
+  if (soft_button("shot_cam_end", "End", ImVec2(70.0f, 28.0f), true, shot_cam_end_)) {
+    shot_cam_end_ = true;
+    shot_move_t_ = 1.0f;
+    shot_move_play_from_ = -1.0;
+    shot_lens_active_ = shot_cam_active_ = false;
+  }
+  ImGui::SameLine(0.0f, 4.0f);
+  if (soft_button("shot_move_remove", "No move", ImVec2(0.0f, 28.0f)))
+    pending_ = [this] {
+      json done;
+      if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"camera_end", nullptr}}, done)) {
+        refresh();
+        shot_cam_end_ = false;
+        shot_move_t_ = 0.0f;
+        say("The camera is still again. Ctrl+Z brings the move back.", false, true);
+      }
+    };
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::camera_move_words(shot, 5.0).c_str());
+  ImGui::PopTextWrapPos();
+  ui_mark("shot_move_words");
+  if (soft_button("shot_move_play", shot_move_play_from_ >= 0.0 ? "Stop" : "Play", ImVec2(60.0f, 24.0f))) {
+    shot_move_play_from_ = shot_move_play_from_ >= 0.0 ? -1.0 : ImGui::GetTime();
+    shot_camera_view_ = true;
+  }
+  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::SliderFloat("##shot_move_t", &shot_move_t_, 0.0f, 1.0f, "")) {
+    shot_move_play_from_ = -1.0;
+    shot_camera_view_ = true;
+  }
+  ui_mark("field:shot_move_t");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The camera along its move, in the camera view");
+  ImGui::TextColored(hexv(look::fg3), "Editing the %s of the move", shot_cam_end_ ? "end" : "start");
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+}
+
 // ---- the Shot panel: name, lens and camera ---------------------------------------------------------------------------------------------
 
 void App::draw_shot_properties() {
@@ -879,7 +992,7 @@ void App::draw_shot_properties() {
   }
   ImGui::TextColored(hexv(look::fg3), "in %s", scene.value("name", shot_scene_).c_str());
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
-  const json camera = shot.value("camera", json::object());
+  const json camera = shot_camera_edited(shot);
 
   if (!shot_name_active_)
     std::snprintf(shot_name_buf_, sizeof shot_name_buf_, "%s", shot.value("name", std::string()).c_str());
@@ -901,6 +1014,7 @@ void App::draw_shot_properties() {
   ImGui::PushFont(g_fonts.bold, 13.0f);
   ImGui::TextUnformatted("Camera");
   ImGui::PopFont();
+  draw_shot_move(shot);
   ImGui::TextColored(hexv(look::fg3), "Lens (focal length on a full-frame camera)");
   if (!shot_lens_active_)
     shot_lens_edit_ = camera.value("lens_mm", 35.0f);

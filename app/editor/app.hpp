@@ -793,6 +793,13 @@ private:
   double shot_flown_at_ = 0.0;              // when it last moved (seconds)
   float shot_lens_edit_ = 35.0f, shot_cam_edit_[6] = {};
   bool shot_lens_active_ = false, shot_cam_active_ = false, shot_name_active_ = false;
+  // A camera that moves in its shot (Step 9d): which end the fields, the view and the handle edit; the point of the move the camera
+  // view shows (0 the start, 1 the end; the slider and Play move it).
+  bool shot_cam_end_ = false;
+  float shot_move_t_ = 0.0f;
+  double shot_move_play_from_ = -1.0; // Play: when it started; -1 when it is not playing
+  json shot_camera_edited(const json &shot) const;
+  void draw_shot_move(const json &shot);
   char shot_name_buf_[128] = {};
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.
   struct PicTile {

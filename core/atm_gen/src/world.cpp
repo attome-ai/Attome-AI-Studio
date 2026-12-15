@@ -82,6 +82,7 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
 
 std::string shot_layout(const json &scene, const json &shot, const json &cast) {
   json what = {shot.value("camera", json::object()), shot.value("prompt", std::string()), scene.value("set", json()),
+               shot.value("camera_end", json()),
                scene.value("placements", json::object())};
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const json &entry = object_at(cast, p->value("entry", std::string()).c_str());
@@ -199,6 +200,126 @@ json scene_cuts(const json &scene, const json &cast, double aspect) {
   return out;
 }
 
+namespace {
+
+json full_camera(const json &given) {
+  json c = default_camera();
+  if (given.is_object())
+    for (auto it = given.begin(); it != given.end(); ++it)
+      c[it.key()] = *it;
+  return c;
+}
+V3 lerp(V3 a, V3 b, double t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
+json point_json(V3 p) {
+  const auto r = [](double v) { return std::round(v * 10000.0) / 10000.0; };
+  return json::array({r(p.x), r(p.y), r(p.z)});
+}
+double ground_length(V3 a) { return std::sqrt(a.x * a.x + a.z * a.z); }
+constexpr double kPi = 3.14159265358979323846;
+
+} // namespace
+
+bool camera_moves(const json &shot) { return shot.is_object() && shot.value("camera_end", json()).is_object(); }
+
+bool camera_arcs(const json &shot) {
+  if (!camera_moves(shot))
+    return false;
+  const json a = full_camera(shot.value("camera", json())), b = full_camera(shot["camera_end"]);
+  const V3 ts = point_of(a["target"]), te = point_of(b["target"]);
+  if (std::sqrt(dot(minus(te, ts), minus(te, ts))) > 0.05)
+    return false;
+  const V3 ra = minus(point_of(a["position"]), ts), rb = minus(point_of(b["position"]), ts);
+  const double la = ground_length(ra), lb = ground_length(rb);
+  if (la < 0.1 || lb < 0.1 || std::abs(la - lb) > 0.1 * std::max(la, lb))
+    return false;
+  const double turn = std::acos(std::clamp((ra.x * rb.x + ra.z * rb.z) / (la * lb), -1.0, 1.0));
+  return turn > 5.0 * kPi / 180.0;
+}
+
+json camera_at(const json &shot, double t) {
+  const json a = full_camera(shot.value("camera", json()));
+  if (!camera_moves(shot))
+    return a;
+  const json b = full_camera(shot["camera_end"]);
+  t = std::clamp(t, 0.0, 1.0);
+  const V3 ps = point_of(a["position"]), pe = point_of(b["position"]), ts = point_of(a["target"]), te = point_of(b["target"]);
+  const V3 target = lerp(ts, te, t);
+  V3 position = lerp(ps, pe, t);
+  if (camera_arcs(shot)) { // round the target: the angle and the distance on the ground change evenly, the height too
+    const V3 ra = minus(ps, ts), rb = minus(pe, ts);
+    double from = std::atan2(ra.z, ra.x), to = std::atan2(rb.z, rb.x);
+    if (to - from > kPi)
+      to -= 2.0 * kPi;
+    else if (from - to > kPi)
+      to += 2.0 * kPi;
+    const double angle = from + (to - from) * t, radius = ground_length(ra) + (ground_length(rb) - ground_length(ra)) * t;
+    position = {ts.x + radius * std::cos(angle), ps.y + (pe.y - ps.y) * t, ts.z + radius * std::sin(angle)};
+  }
+  // The lens: its field of view changes evenly (a zoom), not its focal length.
+  const double la = a.value("lens_mm", kDefaultLensMm), lb = b.value("lens_mm", kDefaultLensMm);
+  const double fa = std::atan(18.0 / std::max(1.0, la)), fb = std::atan(18.0 / std::max(1.0, lb));
+  const double lens = 18.0 / std::tan(fa + (fb - fa) * t);
+  return {{"position", point_json(position)}, {"target", point_json(target)}, {"lens_mm", std::round(lens * 100.0) / 100.0}};
+}
+
+std::string camera_move_words(const json &shot, double seconds) {
+  if (!camera_moves(shot))
+    return {};
+  const json a = full_camera(shot.value("camera", json())), b = full_camera(shot["camera_end"]);
+  const V3 ps = point_of(a["position"]), pe = point_of(b["position"]), ts = point_of(a["target"]), te = point_of(b["target"]);
+  // The start camera's own directions: forward on the ground, its right, up.
+  const V3 look = minus(ts, ps), forward = unit(V3{look.x, 0.0, look.z}), right = unit(cross(forward, V3{0, 1, 0}));
+  const V3 step = minus(pe, ps);
+  std::vector<std::string> parts;
+  double metres = std::sqrt(dot(step, step)), degrees = 0.0;
+  if (camera_arcs(shot)) {
+    const V3 ra = minus(ps, ts), rb = minus(pe, ts);
+    degrees = std::acos(std::clamp((ra.x * rb.x + ra.z * rb.z) / (ground_length(ra) * ground_length(rb)), -1.0, 1.0)) * 180.0 / kPi;
+    parts.push_back(dot(step, right) > 0 ? "arcs round to the right" : "arcs round to the left");
+    metres = 0.0;
+    if (std::abs(step.y) > 0.3)
+      parts.push_back(step.y > 0 ? "cranes up" : "cranes down");
+  } else {
+    const double ahead = dot(step, forward), side = dot(step, right);
+    if (std::abs(ahead) > 0.3)
+      parts.push_back(ahead > 0 ? "pushes in" : "pulls back");
+    if (std::abs(side) > 0.3)
+      parts.push_back(side > 0 ? "tracks right" : "tracks left");
+    if (std::abs(step.y) > 0.3)
+      parts.push_back(step.y > 0 ? "cranes up" : "cranes down");
+    // Turning where it looks: pan (round up) and tilt (up and down), measured on the way it looks from its own place.
+    const V3 la = unit(minus(ts, ps)), lb = unit(minus(te, pe));
+    const double ya = std::atan2(la.x, -la.z), yb = std::atan2(lb.x, -lb.z);
+    double yaw = (yb - ya) * 180.0 / kPi;
+    if (yaw > 180.0)
+      yaw -= 360.0;
+    else if (yaw < -180.0)
+      yaw += 360.0;
+    const double pitch = (std::asin(std::clamp(lb.y, -1.0, 1.0)) - std::asin(std::clamp(la.y, -1.0, 1.0))) * 180.0 / kPi;
+    if (parts.empty() || metres < 0.3) { // a turn said only when the camera itself stays (else it follows what it looks at)
+      if (std::abs(yaw) > 5.0)
+        parts.push_back(yaw > 0 ? "pans right" : "pans left");
+      if (std::abs(pitch) > 5.0)
+        parts.push_back(pitch > 0 ? "tilts up" : "tilts down");
+      degrees = std::max(std::abs(yaw), std::abs(pitch));
+    }
+  }
+  const double la = a.value("lens_mm", kDefaultLensMm), lb = b.value("lens_mm", kDefaultLensMm);
+  if (lb > la * 1.15)
+    parts.push_back("zooms in");
+  else if (la > lb * 1.15)
+    parts.push_back("zooms out");
+  if (parts.empty())
+    return {};
+  std::string text = "The camera ";
+  seconds = std::max(0.5, seconds);
+  if (metres / seconds < 0.6 && degrees / seconds < 12.0)
+    text += "slowly ";
+  for (size_t i = 0; i < parts.size(); ++i)
+    text += (i == 0 ? "" : i + 1 == parts.size() ? " and " : ", ") + parts[i];
+  return text + ".";
+}
+
 void check_world(const json &scenes, const json &cast, std::vector<Problem> &out) {
   if (!scenes.is_object())
     return;
@@ -287,6 +408,17 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
       if (const auto lens = cam->find("lens_mm"); lens != cam->end() &&
           (!lens->is_number() || !std::isfinite(lens->get<double>()) || lens->get<double>() < kMinLensMm || lens->get<double>() > kMaxLensMm))
         add(hid + "/camera/lens_mm", hid, "The lens of the shot \"" + shot + "\" must be 4 to 1200 mm.", "35 is a normal view, 85 a portrait, 18 a wide one.");
+      if (const auto end = h->find("camera_end"); end != h->end() && !end->is_null()) {
+        const json full = end->is_object() ? full_camera(*end) : json();
+        if (!end->is_object() || !is_point(full.value("position", json())) || !is_point(full.value("target", json())))
+          add(hid + "/camera_end", hid, "Where the camera of the shot \"" + shot + "\" ends needs a position and a target, three numbers each.",
+              "Write camera_end as the camera: {\"position\": [0, 1.6, 3], \"target\": [0, 1.2, 0], \"lens_mm\": 35}; null for a still camera.");
+        else if (full["position"] == full["target"])
+          add(hid + "/camera_end/target", hid, "The camera of the shot \"" + shot + "\" ends looking at the place it stands on.", "Put the target away from the position.");
+        else if (!full["lens_mm"].is_number() || !std::isfinite(full["lens_mm"].get<double>()) || full["lens_mm"].get<double>() < kMinLensMm ||
+                 full["lens_mm"].get<double>() > kMaxLensMm)
+          add(hid + "/camera_end/lens_mm", hid, "The lens the shot \"" + shot + "\" ends on must be 4 to 1200 mm.", "35 is a normal view, 85 a portrait.");
+      }
     }
   }
 }

@@ -232,6 +232,12 @@ json h3_graph(const gen::StepRequest &r, const H3Media &media, const std::string
                                                     {"vae", {"vae", 0}}, {"image", {"first", 0}}});
       start_guide = {"start_guide", 0};
     }
+    if (!media.end_image.empty()) { // the picture to end on (a moving shot's end frame): a guide at the last frame
+      g["last"] = node("LoadImage", {{"image", media.end_image}});
+      g["end_guide"] = node("MiniMaxH3AddGuide", {{"positive", start_guide.is_null() ? json{"cond", 0} : start_guide}, {"latent", {"cond", 1}},
+                                                  {"frame_idx", -1}, {"vae", {"vae", 0}}, {"image", {"last", 0}}});
+      start_guide = {"end_guide", 0};
+    }
   } else {
     json cond = {{"clip", {"clip", 0}}, {"vae", {"vae", 0}}, {"prompt", prompt},
                  {"width", width}, {"height", height}, {"length", length}};

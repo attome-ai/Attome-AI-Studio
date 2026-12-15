@@ -230,8 +230,20 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     drawn.push_back(&it);
   }
 
-  // The camera, as the Camera view has it.
-  const json camera = shot.value("camera", json::object());
+  // The camera, as the Camera view has it: at the start, or at a point of its move (at: "start", "end" or 0 to 1).
+  double at = 0.0;
+  if (params.contains("at")) {
+    const json &a = params["at"];
+    if (a == "start")
+      at = 0.0;
+    else if (a == "end")
+      at = 1.0;
+    else if (a.is_number() && a.get<double>() >= 0.0 && a.get<double>() <= 1.0)
+      at = a.get<double>();
+    else
+      return bad_param("at", "must be \"start\", \"end\" or a number from 0 (the start of the camera's move) to 1 (its end)");
+  }
+  const json camera = gen::camera_at(shot, at);
   const gpu::Vec3 eye = point_of(camera.value("position", json()), {0.0f, 1.6f, 6.0f});
   const gpu::Vec3 target = point_of(camera.value("target", json()), {0.0f, 1.2f, 0.0f});
   const double lens = camera.value("lens_mm", gen::kDefaultLensMm);
@@ -247,7 +259,9 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   out.want_depth = true;
   ATM_CHECK(raster->render(view, draw, out));
 
-  const fs::path dir = pr->dir / ".attome" / "guides" / fs::path(std::u8string(ref.shot.begin(), ref.shot.end()));
+  fs::path dir = pr->dir / ".attome" / "guides" / fs::path(std::u8string(ref.shot.begin(), ref.shot.end()));
+  if (at > 0.0) // a point of the move: its own pictures, so the start's stay
+    dir /= at >= 1.0 ? std::string("end") : "at_" + std::to_string(int(std::lround(at * 1000.0)));
   ATM_CHECK(storage::make_dirs(dir));
   const size_t n = size_t(width) * size_t(height);
   // Colour: as drawn (RGBA, top row first) to BGRX.
@@ -350,7 +364,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   for (const json &p : not_drawn)
     placements.push_back(json{{"placement", p["placement"]}, {"entry", p["entry"]}, {"name", p["name"]}, {"in_frame", false}, {"not_drawn", p["why"]}});
   json result = {{"shot", ref.shot}, {"scene", ref.scene}, {"name", shot.value("name", std::string())}, {"width", width}, {"height", height},
-                 {"framing", framing}, {"poses", poses},
+                 {"framing", framing}, {"poses", poses}, {"at", at},
                  {"lens_mm", lens}, {"colour", to_utf8(dir / "colour.png")}, {"depth", to_utf8(dir / "depth.png")}, {"placements", std::move(placements)}};
   if (!problems.empty())
     result["problems"] = std::move(problems);
@@ -597,14 +611,62 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const ShotWords words = shot_words(guides, w.cast);
   const std::string first = frame.value("path", std::string());
 
+  // A camera that moves (Step 9): its move in words, how it ends (the end camera's framing), and on asking an end frame made from
+  // the end camera's guides with the first frame's seed, given to the video model as the picture to end on.
+  const bool moves = gen::camera_moves(w.shot);
+  const std::string move = gen::camera_move_words(w.shot, params.value("seconds", 5.0));
+  json end_guides = json::object(), end_frame = json();
+  if (moves) {
+    json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}, {"at", "end"}};
+    if (params.contains("sequence"))
+      render_params["sequence"] = params["sequence"];
+    ATM_TRY(json drawn, shot_render(render_params));
+    end_guides = std::move(drawn);
+  }
+  const ShotWords end_words = moves ? shot_words(end_guides, w.cast) : ShotWords{};
+  if (moves && params.value("end_frame", false)) {
+    const json kept_end = w.shot.value("end_frame", json());
+    std::error_code ec2;
+    if (kept_end.is_object() && kept_end.value("layout", std::string()) == layout && !params.value("new_frame", false) &&
+        fs::exists(to_path(kept_end.value("path", std::string())), ec2)) {
+      end_frame = kept_end;
+    } else {
+      const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
+                                       fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_end_" + new_id("f").substr(2, 10) + ".png"));
+      json image_params = {{"prompt", (end_words.poses.empty() ? "" : end_words.poses + " ") + w.prompt + (end_words.plain.empty() ? "" : "\n\n" + end_words.plain)},
+                           {"start_image", end_guides["colour"]}, {"output", path}};
+      if (frame.value("seed", json()).is_number_integer())
+        image_params["seed"] = frame["seed"];
+      for (const char *key : {"strength"})
+        if (params.contains(key))
+          image_params[key] = params[key];
+      if (params.contains("image_model"))
+        image_params["model"] = params["image_model"];
+      ATM_TRY(json made, gen_image(image_params));
+      end_frame = {{"path", path}, {"seed", made.value("seed", json())}, {"layout", layout}, {"image_model", made.value("model", std::string())}};
+      ops.push_back(set_op(w.ref.shot, w.shot, "end_frame", end_frame));
+    }
+  }
+  const std::string last = end_frame.is_object() ? end_frame.value("path", std::string()) : std::string();
+
   // 2. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
-  const std::string clip_prompt = (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.cast.empty() ? "" : "\n\n" + words.cast);
+  std::string body = (words.poses.empty() ? "" : words.poses + " ") + w.prompt;
+  if (!move.empty())
+    body = params.value("move_words", std::string("after")) == "first" ? move + " " + body : body + " " + move;
+  std::string where = words.cast;
+  if (moves && !end_words.cast.empty())
+    where = (words.cast.empty() ? "" : "At the start: " + words.cast + "\n") + "At the end: " + end_words.cast;
+  const std::string clip_prompt = body + (where.empty() ? "" : "\n\n" + where);
+  std::vector<std::string> characters = words.characters;
+  for (const std::string &id : end_words.characters)
+    if (std::find(characters.begin(), characters.end(), id) == characters.end())
+      characters.push_back(id);
   const json link = {{"id", w.ref.shot}, {"layout", layout}};
   std::string clip = w.shot.value("clip", json()).is_string() ? w.shot["clip"].get<std::string>() : std::string();
   const doc::NodeRef *existing = clip.empty() ? nullptr : w.pr->doc.find(clip);
   if (existing && existing->node->value("media_ref", json::object()).value("type", std::string()) != "workflow")
     existing = nullptr;
-  json answer = {{"shot", w.ref.shot}, {"first_frame", first}, {"frame_reused", reuse}, {"framing", guides.value("framing", std::string())},
+  json answer = {{"shot", w.ref.shot}, {"first_frame", first}, {"frame_reused", reuse}, {"framing", guides.value("framing", std::string())}, {"move", move},
                  {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides}};
   if (!existing) {
     json create = {{"project", w.project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", first}, {"name", name},
@@ -612,8 +674,10 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "at"})
       if (params.contains(key))
         create[key] = params[key];
-    if (!words.characters.empty() && decl->takes("references"))
-      create["characters"] = words.characters;
+    if (!characters.empty() && decl->takes("references"))
+      create["characters"] = characters;
+    if (!last.empty())
+      create["end_image"] = last;
     ops.push_back({{"op", w.shot.contains("clip") ? "replace" : "add"}, {"path", w.ref.shot + "/clip"}, {"value", "$new:clip"}});
     create["extra_ops"] = std::move(ops);
     ATM_TRY(json made, gen_create_clip(create));
@@ -624,6 +688,10 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     const json media = node.value("media_ref", json::object());
     const json inputs = media.value("inputs", json::object());
     ops.push_back({{"op", inputs.contains("start_image") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/start_image"}, {"value", first}});
+    if (!last.empty())
+      ops.push_back({{"op", inputs.contains("end_image") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/end_image"}, {"value", last}});
+    else if (inputs.contains("end_image"))
+      ops.push_back({{"op", "remove"}, {"path", clip + "/media_ref/inputs/end_image"}});
     ops.push_back({{"op", inputs.contains("prompt") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/prompt"}, {"value", clip_prompt}});
     ops.push_back({{"op", media.contains("shot") ? "replace" : "add"}, {"path", clip + "/media_ref/shot"}, {"value", link}});
     ops.push_back(clip_gain_op(clip, node, sound == "model" ? 0.0 : -96.0));
@@ -632,6 +700,8 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     ATM_CHECK(project_patch({{"project", w.project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Generate the shot " + name + " again"}}}}));
   }
   answer["clip"] = clip;
+  if (!last.empty())
+    answer["end_frame"] = last;
 
   // 3. Made: a job (jobs.get follows it); the finished clip gets a Take and selects it, the earlier ones stay.
   if (params.value("run", true)) {
@@ -708,6 +778,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   struct FrameWork {
     std::string shot, name, path, layout;
     json image;
+    bool end = false; // the end frame of a moving camera (end_frame), made with the seed of the shot's first frame
   };
   std::vector<FrameWork> frames;
   const bool new_frames = params.value("new_frames", false);
@@ -717,23 +788,35 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
     const std::string layout = layout_hash(w);
     const json kept = w.shot.value("frame", json());
     std::error_code ec;
-    if (!new_frames && kept.is_object() && kept.value("layout", std::string()) == layout && fs::exists(to_path(kept.value("path", std::string())), ec))
-      continue; // its first frame is up to date: shot.generate uses it
-    json render_params = {{"project", w.project_ref}, {"shot", id}, {"scene", scene_id}};
-    if (params.contains("sequence"))
-      render_params["sequence"] = params["sequence"];
-    ATM_TRY(json guides, shot_render(render_params));
-    const ShotWords words = shot_words(guides, w.cast);
-    FrameWork f;
-    f.shot = id;
-    f.name = w.shot.value("name", id);
-    f.layout = layout;
-    f.path = to_utf8(w.pr->dir / ".attome" / "frames" / fs::path(std::u8string(id.begin(), id.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-    f.image = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
-               {"start_image", guides["colour"]}, {"output", f.path}};
-    if (params.contains("seed"))
-      f.image["seed"] = params["seed"];
-    frames.push_back(std::move(f));
+    const auto current = [&](const json &k) {
+      return !new_frames && k.is_object() && k.value("layout", std::string()) == layout && fs::exists(to_path(k.value("path", std::string())), ec);
+    };
+    const bool start_ok = current(kept);
+    const bool end_wanted = params.value("end_frame", false) && gen::camera_moves(w.shot), end_ok = current(w.shot.value("end_frame", json()));
+    for (const bool end : {false, true}) {
+      if (end ? (!end_wanted || end_ok) : start_ok)
+        continue; // up to date: shot.generate uses it
+      json render_params = {{"project", w.project_ref}, {"shot", id}, {"scene", scene_id}};
+      if (params.contains("sequence"))
+        render_params["sequence"] = params["sequence"];
+      if (end)
+        render_params["at"] = "end";
+      ATM_TRY(json guides, shot_render(render_params));
+      const ShotWords words = shot_words(guides, w.cast);
+      FrameWork f;
+      f.shot = id;
+      f.end = end;
+      f.name = w.shot.value("name", id);
+      f.layout = layout;
+      f.path = to_utf8(w.pr->dir / ".attome" / "frames" / fs::path(std::u8string(id.begin(), id.end())).concat((end ? "_end_" : "_") + new_id("f").substr(2, 10) + ".png"));
+      f.image = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
+                 {"start_image", guides["colour"]}, {"output", f.path}};
+      if (params.contains("seed"))
+        f.image["seed"] = params["seed"];
+      else if (end && start_ok && kept.value("seed", json()).is_number_integer())
+        f.image["seed"] = kept["seed"]; // the end as the start was made
+      frames.push_back(std::move(f));
+    }
   }
 
   auto job = std::make_shared<Job>();
@@ -746,7 +829,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   jobs[job->id] = job;
   const std::string task = call_task.empty() ? "scene_" + new_id("t").substr(4) : call_task;
   json shot_params = json::object();
-  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings"})
+  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words"})
     if (params.contains(key))
       shot_params[key] = params[key];
   shot_params["model"] = model;
@@ -762,8 +845,11 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       }
       {
         std::lock_guard lock(job->mutex);
-        job->detail = "Making the first frame of " + frames[i].name + " (" + std::to_string(i + 1) + " of " + std::to_string(frames.size()) + ")";
+        job->detail = std::string(frames[i].end ? "Making the end frame of " : "Making the first frame of ") + frames[i].name + " (" + std::to_string(i + 1) +
+                      " of " + std::to_string(frames.size()) + ")";
       }
+      if (frames[i].end && !frames[i].image.contains("seed") && i > 0 && frames[i - 1].shot == frames[i].shot && made[i - 1].value("seed", json()).is_number_integer())
+        frames[i].image["seed"] = made[i - 1]["seed"]; // the start made just before: the same seed
       auto image = gen_image(frames[i].image);
       if (!image)
         return finish_job(job, &image.error());
@@ -789,7 +875,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
           const doc::NodeRef *s = p->doc.find(frames[i].shot);
           if (!s || !s->node)
             return fail(ErrorCode::NotFound, "G_WORLD", "The shot " + frames[i].name + " was taken away while the scene was made.", {}, {});
-          ops.push_back(set_op(frames[i].shot, *s->node, "frame", made[i]));
+          ops.push_back(set_op(frames[i].shot, *s->node, frames[i].end ? "end_frame" : "frame", made[i]));
         }
         if (!ops.empty())
           ATM_CHECK(project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Make the first frames of the scene"}}}}));

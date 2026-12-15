@@ -677,6 +677,72 @@ Not in this step: a length per shot (one `seconds` for all; the timeline trims),
   Take, one Undo of a run). UI: `ux_scene_generate.ps1` (the question with a jump, Cancel, Generate from the Shot workspace with its
   progress, the clips in order in the timeline; captures looked at).
 
+## Step 9: camera moves inside a shot (designed and built 2026-12-15)
+
+A shot's camera is still: video models move the camera only when the words ask, and then as they like. The 3D knows the exact path,
+so a move can be planned like the blocking: where the camera starts, where it ends, and the words and pictures that say so.
+
+### 9a: the data
+- A shot keeps `camera` (the start) and may have `camera_end` ({position, target, lens_mm}, the same rules; null takes it away).
+  The path between them is straight, or an arc round the target when the target stays and the distance to it stays within 10 %
+  (an orbit, not a cut through the middle). shot.create / shot.update take it; the layout hash includes it (a new frame and video).
+
+### 9b: the words
+- The engine names the move from the two cameras, in the words of film: push in / pull back (nearer to or further from what it looks
+  at), track left / right (sideways), crane up / down, pan / tilt (turns where it stands), arc round (an orbit), zoom in / out (the
+  lens), and how fast (slowly / steadily) from the distance and the shot's length. Several at once are said together ("the camera
+  slowly pushes in and cranes up"). And how it ends: the framing words of the end camera ("ends on Mara from the waist up").
+- Where they go in the prompt (first, as the pose in Step 5, or after the action) is a question for the lab.
+
+### 9c: the end frame (an option per shot, the default from the lab)
+- `shot.render {at: "end"}` draws the end camera's guides. With `end_frame: true`, shot.generate (and scene.generate) also make an
+  end frame from them (gen.image, the same words and seed as the first) and give it to the video model as `end_image`.
+- The risk: two pictures made apart may not agree (another face, another bench), and the video morphs between them. The lab says.
+
+### 9d: the editor
+- Shot panel, Camera: "Start" and "End" (End adds one, from the start a little nearer; "No move" takes it away); the fields and the
+  handle edit the one chosen. The free view draws both cameras and the path between them. The camera view has a slider that plays
+  the move (the guides and the framing words at that point), so the move is seen before anything is made.
+- The Shots list shows a move as an arrow beside the lens.
+
+### 9e: the lab (ComfyUI, no download)
+- The pier: three moves on Mara on the bench: a push in on the wide (35 mm, 6.5 m to 3 m), an arc of 40 degrees round her from her
+  side, a crane up and back. Each with the words only and with words and an end frame, 2 seeds: 12 videos of 5 s (about 10 min).
+  Questions: does the camera move as asked, does it end where the end camera is, does the end frame make it morph, where the move's
+  words work best in the prompt.
+
+### 9f: tests
+- [world]: camera_end kept and checked, the path (straight and arc) at a few points, the move's words for each kind and for two at
+  once, the layout hash changing, the end guides, an end frame passed as end_image (mock), Undo. UI: `ux_shot_move.ps1` (End added,
+  moved with the handle, the slider playing the move, the arrow in the list; captures looked at).
+
+Not in this step: more than two keys (a path through several points), a camera that follows someone walking, handheld shake.
+
+### As built (2026-12-15)
+- 9a: `camera_end` on a shot (shot.create / shot.update; null takes it away; checked like `camera`), in the layout hash.
+  `gen::camera_at(shot, t)` gives the camera at any point: an arc round the target when the target stays (5 cm), the ground distance
+  stays (10 %) and it turns more than 5 degrees, else a straight line; the lens goes evenly in field of view. shot.get / shot.list
+  answer `move` (the words at 5 s).
+- 9b: `gen::camera_move_words(shot, seconds)`: arcs round left / right (with crane up / down), else push in / pull back, track,
+  crane (over 0.3 m); pan / tilt only when the camera stays where it is; zoom in / out (lens x1.15); "slowly" under 0.6 m/s and
+  12 deg/s. In the video prompt after the action (`move_words: "first"` puts them first), then "At the start: ... At the end: ..."
+  (the framing of both cameras). The end framing is not said as its own sentence beyond that.
+- 9c: `shot.render {at: "start" | "end" | 0..1}`; `end_frame: true` on shot.generate / scene.generate makes an end picture from
+  the end guides with the first frame's seed (kept as the shot's `end_frame`, made again when the layout changes) and passes it as
+  `end_image`. gen.create_clip checks that the model takes an end image. **Off by default: the lab (62) found it hurts.**
+  A gap found by the lab: the ComfyUI graph for the reference models (Singularity) dropped `end_image`; it is now a
+  `MiniMaxH3AddGuide` at frame -1 chained after the start guide (comfy test).
+- 9d: Shot panel, Camera: "Add a move" (an end a third of the way nearer), then Start / End (which camera the lens, the fields, the
+  view and the handle edit), "No move", the move in words, a slider and Play (5 s) along the move in the camera view. The free view
+  draws the other end as a second camera; a click on it edits that end. The Shots list shows an amber arrow beside the lens.
+  Not done: a drawn line for the path between the two cameras in the free view.
+- 9e (FILM_LAB 62): push in and arc round said in words are done by the model in 4 of 4 each; the crane (pull back and crane up) is
+  only a small pull back, no rise. With an end frame the video jumps or morphs to a different picture (another bench, another
+  framing) in 6 of 6; the crane's end frame kept the guide's bare grey ground. `move_words: "first"` was not tried.
+- 9f: [world] test (59 checks); comfy graph test; `ux_shot_move.ps1` (add, End lens apart from the start, slider, free view with
+  both, No move, Ctrl+Z).
+- Next for moves: an end frame made from the first frame (an edit of it, not a new picture) so they agree; words for a crane.
+
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.
 
