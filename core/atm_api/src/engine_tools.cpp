@@ -803,6 +803,17 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
          "new_frame":{"type":"boolean"},"run":{"type":"boolean"}},"required":["project","shot"]})",
      &Impl::shot_generate},
+    {"scene.generate", "world", true,
+     "Make every shot of a scene, in its order, as one job (jobs.get follows it all; jobs.cancel stops it). First frames that are "
+     "missing or out of date are made (as shot.frame), then each shot's clip as shot.generate makes it, placed on the timeline right "
+     "after the clip of the shot before (a clip already there stays), then one gen.run. One task: one project.undo whole_task takes it "
+     "all back. Answers cuts: what may look wrong at each cut (line: the camera crosses the line between two people; jump: two cameras "
+     "almost the same; missing: a person gone for one shot). check_only: only the shots and the cuts, nothing made. shots: only these "
+     "(names or IDs). new_frames: new first frames for all. seconds, megapixels, seed, model: as shot.generate, for every shot.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string"},"shots":{"type":"array","items":{"type":"string"}},
+         "model":{"type":"string"},"seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},
+         "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"}},"required":["project","scene"]})",
+     &Impl::scene_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "
      "The clip keeps its own; its input values are not part of the copy. name: the library's name for it (default: the workflow's).",

@@ -756,6 +756,17 @@ private:
   void shot_make_sound();
   void shot_start_job(const char *tool, json params, const std::string &what);
   void poll_shot_job(double now);
+  // "Generate the scene" (Step 8c, app_scene_gen.cpp): scene.generate as one job, asked about first.
+  void draw_scene_generate(const std::string &scene_id, const std::string &mark);
+  void draw_scene_generate_ask();
+  void scene_generate_check(const std::string &scene_id);
+  void scene_generate_start();
+  void poll_scene_job(double now);
+  std::string scene_gen_ask_;                 // the scene whose question is open
+  json scene_gen_check_ = json::object();     // scene.generate check_only: its shots and cuts
+  std::string scene_job_, scene_job_scene_;   // the scene being made, and its job
+  json scene_job_state_ = json::object();
+  double next_scene_job_poll_ = 0.0;
   void draw_shot_video(const json &scene, const json &shot);
   void draw_shot_picture(const std::string &path, const char *mark, const char *tip);
   std::string shot_model_;   // the video model the Shot panel generates with; empty: the engine's choice

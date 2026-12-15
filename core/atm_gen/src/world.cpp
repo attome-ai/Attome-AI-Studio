@@ -100,6 +100,105 @@ json default_camera() {
   return {{"position", {0.0, 1.6, 6.0}}, {"target", {0.0, 1.2, 0.0}}, {"lens_mm", kDefaultLensMm}};
 }
 
+std::vector<std::string> shots_in_order(const json &scene) {
+  const json &shots = object_at(scene, "shots");
+  std::vector<std::string> out;
+  if (const auto order = scene.is_object() ? scene.find("shot_order") : scene.end(); scene.is_object() && order != scene.end() && order->is_array())
+    for (const json &id : *order)
+      if (id.is_string() && shots.contains(id.get<std::string>()) && std::find(out.begin(), out.end(), id.get<std::string>()) == out.end())
+        out.push_back(id.get<std::string>());
+  for (auto it = shots.begin(); it != shots.end(); ++it)
+    if (it->is_object() && std::find(out.begin(), out.end(), it.key()) == out.end())
+      out.push_back(it.key());
+  return out;
+}
+
+namespace {
+
+struct V3 {
+  double x = 0, y = 0, z = 0;
+};
+V3 point_of(const json &v) { return is_point(v) ? V3{v[0].get<double>(), v[1].get<double>(), v[2].get<double>()} : V3{}; }
+V3 minus(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+V3 unit(V3 a) {
+  const double n = std::sqrt(dot(a, a));
+  return n > 1e-9 ? V3{a.x / n, a.y / n, a.z / n} : V3{0, 0, -1};
+}
+
+struct Cam {
+  V3 at, target;
+  double lens = kDefaultLensMm;
+  std::string name;
+};
+Cam camera_of(const json &shot) {
+  const json &c = object_at(shot, "camera");
+  Cam cam;
+  cam.at = point_of(c.value("position", default_camera()["position"]));
+  cam.target = point_of(c.value("target", default_camera()["target"]));
+  cam.lens = c.value("lens_mm", kDefaultLensMm);
+  cam.name = text_at(shot, "name");
+  return cam;
+}
+
+// A person standing at `p` in the camera's frame: their feet, middle or head (a close-up shows only the head).
+bool sees(const Cam &cam, V3 p, double aspect) {
+  const V3 f = unit(minus(cam.target, cam.at)), r = unit(cross(f, V3{0, 1, 0})), u = cross(r, f);
+  const double half = std::tan(lens_fov_y(cam.lens, aspect) * 0.5);
+  for (const double up : {0.3, 1.0, 1.5}) {
+    const V3 d = minus(V3{p.x, p.y + up, p.z}, cam.at);
+    const double z = dot(d, f);
+    if (z > 0.2 && std::abs(dot(d, u) / z) <= half && std::abs(dot(d, r) / z) <= half * aspect)
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+json scene_cuts(const json &scene, const json &cast, double aspect) {
+  json out = json::array();
+  const std::vector<std::string> order = shots_in_order(scene);
+  const json &shots = object_at(scene, "shots");
+  // The people placed, in the order of their placements' IDs (made in time order), with their names.
+  std::vector<std::pair<std::string, V3>> people;
+  const json &placements = object_at(scene, "placements");
+  for (auto it = placements.begin(); it != placements.end(); ++it) {
+    const json &entry = object_at(cast, text_at(*it, "entry").c_str());
+    if (entry.empty() || entry.value("kind", std::string("character")) != "character")
+      continue;
+    people.emplace_back(text_at(entry, "name"), point_of(it->value("position", json::array({0, 0, 0}))));
+  }
+  std::vector<Cam> cams;
+  for (const std::string &id : order)
+    cams.push_back(camera_of(shots[id]));
+  const auto add = [&](size_t i, const char *kind, const std::string &text) {
+    out.push_back({{"before", order[i - 1]}, {"after", order[i]}, {"kind", kind}, {"text", text}});
+  };
+  for (size_t i = 1; i < cams.size(); ++i) {
+    const Cam &a = cams[i - 1], &b = cams[i];
+    const std::string cut = "\"" + a.name + "\" to \"" + b.name + "\": ";
+    if (people.size() >= 2) {
+      const V3 p = people[0].second, q = people[1].second, line = minus(q, p);
+      const auto side = [&](V3 c) { return line.z * (c.x - p.x) - line.x * (c.z - p.z); };
+      const double sa = side(a.at), sb = side(b.at), length = std::sqrt(line.x * line.x + line.z * line.z);
+      if (length > 0.05 && std::abs(sa) / length > 0.3 && std::abs(sb) / length > 0.3 && (sa > 0) != (sb > 0))
+        add(i, "line", cut + "the camera crosses the line between " + people[0].first + " and " + people[1].first +
+                           ", so they swap sides on screen. Keep both cameras on one side of them, or show the camera moving across.");
+    }
+    const V3 gap = minus(b.at, a.at);
+    const double cosine = dot(unit(minus(a.target, a.at)), unit(minus(b.target, b.at)));
+    if (std::sqrt(dot(gap, gap)) < 0.5 && std::max(a.lens, b.lens) / std::max(1.0, std::min(a.lens, b.lens)) < 1.3 && cosine > std::cos(15.0 * 3.14159265358979 / 180.0))
+      add(i, "jump", cut + "the two cameras are almost the same, so the cut will look like a jump. Move the camera or change the lens.");
+    if (i + 1 < cams.size())
+      for (const auto &[name, at] : people)
+        if (sees(a, at, aspect) && !sees(b, at, aspect) && sees(cams[i + 1], at, aspect))
+          add(i, "missing", cut + name + " is in the shots before and after \"" + b.name + "\" but not in it.");
+  }
+  return out;
+}
+
 void check_world(const json &scenes, const json &cast, std::vector<Problem> &out) {
   if (!scenes.is_object())
     return;

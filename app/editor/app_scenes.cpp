@@ -441,6 +441,10 @@ void App::draw_scene_form() {
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   const size_t placed = object_in(scene, "placements").size(), shots = object_in(scene, "shots").size();
   ImGui::TextColored(hexv(look::fg2), "%zu placed, %zu %s", placed, shots, shots == 1 ? "shot" : "shots");
+  if (shots > 0) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    draw_scene_generate(world_scene_, "scene_generate");
+  }
   panel_hint("Where the cast stands in this scene; every shot of it shows the same blocking. Drag an entry from the Outliner into the "
              "viewport to place it; select it and use W (move), E (turn) or R (scale), with Ctrl to snap.");
 }

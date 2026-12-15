@@ -622,6 +622,9 @@ void App::draw_shots_panel() {
       ImGui::Dummy(ImVec2(0.0f, 0.0f));
       ImGui::SameLine(18.0f);
       ImGui::TextColored(hexv(look::fg3), "No shots yet: + adds one");
+    } else {
+      ImGui::Dummy(ImVec2(0.0f, 2.0f));
+      draw_scene_generate(sid, "scene_generate:" + mark_of(name));
     }
     ImGui::PopID();
     ImGui::Dummy(ImVec2(0.0f, 8.0f));

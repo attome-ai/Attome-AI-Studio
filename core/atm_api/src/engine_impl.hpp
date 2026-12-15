@@ -511,6 +511,7 @@ struct Engine::Impl {
   Result<json> shot_delete(const json &params);
   Result<json> shot_render(const json &params);
   Result<json> shot_generate(const json &params);
+  Result<json> scene_generate(const json &params);
   Result<json> shot_frame(const json &params);
   Result<json> shot_sound(const json &params);
   Result<json> agent_status(const json &params);

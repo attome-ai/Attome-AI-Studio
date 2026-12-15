@@ -51,6 +51,18 @@ std::string shot_layout(const json &scene, const json &shot, const json &cast);
 // for a frame of this aspect (width / height).
 double lens_fov_y(double lens_mm, double aspect);
 
+// The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
+std::vector<std::string> shots_in_order(const json &scene);
+
+// What is likely to look wrong at each cut between two neighbouring shots of a scene (in `shots_in_order`), for a frame
+// of this aspect. Each is {"before": shot ID, "after": shot ID, "kind", "text"}; kinds:
+//   "line": with two or more people placed, the two cameras on the two sides of the line through the first two of them (they
+//           swap sides on screen);
+//   "jump": the two cameras almost the same (under 0.5 m apart, lenses within 1.3 times, looking within 15 degrees);
+//   "missing": a person in the frame of the shot before, not in this one, and back in the shot after it.
+// Words for the user and the agent; nothing is refused.
+json scene_cuts(const json &scene, const json &cast, double aspect);
+
 // Rule G_WORLD for what is not written as above: a scene with no name or the name of another, a set that is not a
 // location of the cast, a placement whose entry is not in the cast, a position that is not three numbers, a turn
 // that is not a number, a shot with no name or the name of another shot of its scene, a camera without a position and

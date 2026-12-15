@@ -3,7 +3,9 @@
 // is laid out as the editor's Camera view lays it out (gpu::stand, gpu::shot_camera, gen::lens_fov_y), so what is seen
 // there is what is drawn here.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 
 #include "atm/base/hash.hpp"
 #include "atm/base/id.hpp"
@@ -607,7 +609,7 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   if (!existing) {
     json create = {{"project", w.project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", first}, {"name", name},
                    {"shot_link", link}, {"label", "Generate the shot " + name}, {"with_audio", sound == "model"}};
-    for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings"})
+    for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "at"})
       if (params.contains(key))
         create[key] = params[key];
     if (!words.characters.empty() && decl->takes("references"))
@@ -638,6 +640,260 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
       answer["job_id"] = job["job_id"];
     answer["job"] = job;
   }
+  return answer;
+}
+
+  // scene.generate {project, scene, shots?, model?, seconds?, megapixels?, seed?, new_frames?, check_only?, sequence?}: every shot of a
+  // scene in its order, as one job (the plan, Step 8). On the call: the shots, the cuts (gen::scene_cuts) and what each needs. On the
+  // job's thread: the first frames that are missing or out of date, one after another. Then, on the engine's thread (Finished.apply):
+  // the frames on their shots, each shot's clip as shot.generate makes it (placed after the clip of the shot before), and one gen.run;
+  // the job follows that run to its end. Every edit is one task: one Undo.
+Result<json> Engine::Impl::scene_generate(const json &params) {
+  ATM_PROFILE_SCOPE("api.scene_generate");
+  ATM_TRY(Project *pr, project(params));
+  const json &scenes = object_at(pr->doc.root(), "scenes");
+  const std::string asked = params.value("scene", std::string());
+  const std::string scene_id = gen::scene_id(scenes, asked);
+  if (scene_id.empty())
+    return fail(ErrorCode::UnknownId, "G_WORLD", "\"" + asked + "\" is not a scene.", {}, "See the scenes with scene.list.");
+  const json scene = scenes[scene_id];
+  const json cast = object_at(pr->doc.root(), "cast");
+  std::vector<std::string> order = gen::shots_in_order(scene);
+  if (params.contains("shots")) {
+    if (!params["shots"].is_array())
+      return bad_param("shots", "must be a list of shot names or IDs of the scene");
+    std::vector<std::string> picked;
+    for (const json &one : params["shots"]) {
+      const gen::ShotRef ref = one.is_string() ? gen::find_shot(scenes, one.get<std::string>(), scene_id) : gen::ShotRef{};
+      if (ref.shot.empty())
+        return fail(ErrorCode::UnknownId, "G_WORLD", one.dump() + " is not a shot of the scene.", {}, "See its shots with shot.list.");
+      picked.push_back(ref.shot);
+    }
+    std::erase_if(order, [&](const std::string &id) { return std::find(picked.begin(), picked.end(), id) == picked.end(); });
+  }
+  if (order.empty())
+    return fail(ErrorCode::InvalidArgument, "G_WORLD", "The scene \"" + scene.value("name", scene_id) + "\" has no shots to make.", {},
+                "Add one with shot.create.");
+  double aspect = 16.0 / 9.0;
+  if (const auto seq = sequence_of(pr->doc.root(), params)) {
+    const json canvas = seq->node->value("canvas", json::object());
+    if (canvas.value("height", 0) > 0)
+      aspect = double(canvas.value("width", 1920)) / double(canvas.value("height", 1080));
+  }
+  json picked = scene; // the cuts between the shots that are made, in their order
+  picked["shot_order"] = order;
+  picked["shots"] = json::object();
+  for (const std::string &id : order)
+    picked["shots"][id] = scene["shots"][id];
+  const json cuts = gen::scene_cuts(picked, cast, aspect);
+  json names = json::array();
+  for (const std::string &id : order)
+    names.push_back(scene["shots"][id].value("name", id));
+  json answer = {{"scene", scene_id}, {"shots", names}, {"cuts", cuts}};
+  if (params.value("check_only", false))
+    return answer;
+
+  // Refused before anything is made: no model, a shot without words, a run of the project already going.
+  std::string model = params.value("model", std::string());
+  if (model.empty())
+    model = shot_video_model();
+  if (model.empty())
+    return fail(ErrorCode::ModelMissing, "E_MODEL_FILE", "No video model that starts from a picture is ready on this computer.", {},
+                "gen.models lists them; MiniMax H3 Singularity also takes the cast's pictures (models.fetch, ask the user first).");
+  if (const gen::ModelDecl *decl = gen::find_model(model); !decl || !decl->takes("start_image"))
+    return bad_param("model", "must be a video model that starts from a picture (gen.models: accepts start_image)");
+  for (const auto &[id, job] : jobs)
+    if ((job->kind == "gen.run" || job->kind == "scene.generate") && job->output == to_utf8(pr->dir) && job->state.load() == Job::running)
+      return fail(ErrorCode::InvalidArgument, "G_BUSY", "This project is already being generated.", {}, "Follow it with jobs.get " + id + ", or stop it with jobs.cancel.");
+  struct FrameWork {
+    std::string shot, name, path, layout;
+    json image;
+  };
+  std::vector<FrameWork> frames;
+  const bool new_frames = params.value("new_frames", false);
+  for (const std::string &id : order) {
+    json one = {{"project", to_utf8(pr->dir)}, {"shot", id}, {"scene", scene_id}};
+    ATM_TRY(ShotWork w, shot_work(one, true));
+    const std::string layout = layout_hash(w);
+    const json kept = w.shot.value("frame", json());
+    std::error_code ec;
+    if (!new_frames && kept.is_object() && kept.value("layout", std::string()) == layout && fs::exists(to_path(kept.value("path", std::string())), ec))
+      continue; // its first frame is up to date: shot.generate uses it
+    json render_params = {{"project", w.project_ref}, {"shot", id}, {"scene", scene_id}};
+    if (params.contains("sequence"))
+      render_params["sequence"] = params["sequence"];
+    ATM_TRY(json guides, shot_render(render_params));
+    const ShotWords words = shot_words(guides, w.cast);
+    FrameWork f;
+    f.shot = id;
+    f.name = w.shot.value("name", id);
+    f.layout = layout;
+    f.path = to_utf8(w.pr->dir / ".attome" / "frames" / fs::path(std::u8string(id.begin(), id.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
+    f.image = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
+               {"start_image", guides["colour"]}, {"output", f.path}};
+    if (params.contains("seed"))
+      f.image["seed"] = params["seed"];
+    frames.push_back(std::move(f));
+  }
+
+  auto job = std::make_shared<Job>();
+  job->id = new_id("job");
+  job->kind = "scene.generate";
+  job->output = to_utf8(pr->dir);
+  constexpr int64_t kVideoUnits = 1000; // the run's part of the progress
+  job->units_total.store(int64_t(frames.size()) + kVideoUnits);
+  job->detail = frames.empty() ? "Starting the videos" : "Making the first frame of " + frames.front().name;
+  jobs[job->id] = job;
+  const std::string task = call_task.empty() ? "scene_" + new_id("t").substr(4) : call_task;
+  json shot_params = json::object();
+  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings"})
+    if (params.contains(key))
+      shot_params[key] = params[key];
+  shot_params["model"] = model;
+  const std::string project_ref = to_utf8(pr->dir), scene_name = scene.value("name", scene_id);
+  job->thread = std::thread([this, job, frames, order, scene_id, scene_name, project_ref, shot_params, task, cuts, queue = finished]() mutable {
+    prof::set_thread_name("atm-scene-generate");
+    // 1. The first frames, one after another.
+    std::vector<json> made(frames.size());
+    for (size_t i = 0; i < frames.size(); ++i) {
+      if (job->cancel.load()) {
+        job->state.store(Job::cancelled);
+        return;
+      }
+      {
+        std::lock_guard lock(job->mutex);
+        job->detail = "Making the first frame of " + frames[i].name + " (" + std::to_string(i + 1) + " of " + std::to_string(frames.size()) + ")";
+      }
+      auto image = gen_image(frames[i].image);
+      if (!image)
+        return finish_job(job, &image.error());
+      made[i] = {{"path", frames[i].path}, {"seed", image->value("seed", json())}, {"layout", frames[i].layout}, {"image_model", image->value("model", std::string())}};
+      job->units_done.store(int64_t(i + 1));
+    }
+    // 2. On the engine's thread: the frames, the clips in order, one gen.run.
+    auto started = std::make_shared<std::promise<Result<json>>>();
+    std::future<Result<json>> answer = started->get_future();
+    Finished f;
+    f.project = project_ref;
+    f.apply = [this, started, frames, made, order, scene_id, project_ref, shot_params, task]() {
+      const std::string before = call_task;
+      call_task = task;
+      struct Restore {
+        std::string &slot, value;
+        ~Restore() { slot = value; }
+      } restore{call_task, before};
+      started->set_value([&]() -> Result<json> {
+        ATM_TRY(Project *p, project({{"project", project_ref}}));
+        json ops = json::array();
+        for (size_t i = 0; i < frames.size(); ++i) {
+          const doc::NodeRef *s = p->doc.find(frames[i].shot);
+          if (!s || !s->node)
+            return fail(ErrorCode::NotFound, "G_WORLD", "The shot " + frames[i].name + " was taken away while the scene was made.", {}, {});
+          ops.push_back(set_op(frames[i].shot, *s->node, "frame", made[i]));
+        }
+        if (!ops.empty())
+          ATM_CHECK(project_patch({{"project", project_ref}, {"patch", {{"ops", std::move(ops)}, {"label", "Make the first frames of the scene"}}}}));
+        json clips = json::array();
+        std::string after; // where the clip of the shot before ends
+        for (const std::string &id : order) {
+          json one = shot_params;
+          one["project"] = project_ref;
+          one["shot"] = id;
+          one["scene"] = scene_id;
+          one["run"] = false;
+          if (!after.empty())
+            one["at"] = after;
+          ATM_TRY(json shot, shot_generate(one));
+          const std::string clip = shot.value("clip", std::string());
+          clips.push_back(clip);
+          after.clear();
+          if (const doc::NodeRef *c = p->doc.find(clip); c && c->node) {
+            const json timing = c->node->value("timing", json::object());
+            const auto in = Rational::parse(timing.value("record_in", std::string("0")));
+            const auto length = Rational::parse(timing.value("duration", std::string("0")));
+            if (in && length)
+              if (const auto end = add(*in, *length))
+                after = end->to_string();
+          }
+        }
+        ATM_TRY(json run, gen_run({{"project", project_ref}, {"scope", "selected"}, {"clips", clips}}));
+        return json{{"clips", clips}, {"run", run}};
+      }());
+    };
+    {
+      std::lock_guard lock(queue->mutex);
+      queue->items.push_back(std::move(f));
+    }
+    while (answer.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+      if (job->cancel.load()) {
+        job->state.store(Job::cancelled);
+        return;
+      }
+    Result<json> placed = answer.get();
+    if (!placed)
+      return finish_job(job, &placed.error());
+    // 3. The videos: the run's progress is the job's; cancelling the job cancels the run.
+    const std::string run_id = (*placed)["run"].value("job_id", std::string());
+    std::shared_ptr<Job> run;
+    {
+      auto found = std::make_shared<std::promise<std::shared_ptr<Job>>>();
+      std::future<std::shared_ptr<Job>> got = found->get_future();
+      Finished look;
+      look.project = project_ref;
+      look.apply = [this, found, run_id] { found->set_value(jobs.contains(run_id) ? jobs[run_id] : nullptr); };
+      if (!run_id.empty()) {
+        {
+          std::lock_guard lock(queue->mutex);
+          queue->items.push_back(std::move(look));
+        }
+        while (got.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+          if (job->cancel.load()) {
+            job->state.store(Job::cancelled);
+            return;
+          }
+        run = got.get();
+      }
+    }
+    const int64_t frames_done = int64_t(frames.size());
+    if (run) {
+      bool told = false;
+      const auto stop_after = std::chrono::steady_clock::now() + std::chrono::hours(24);
+      while (run->state.load() == Job::running && std::chrono::steady_clock::now() < stop_after) {
+        if (job->cancel.load() && !told) {
+          run->cancel.store(true);
+          told = true;
+        }
+        const int64_t total = run->units_total.load(), done = run->units_done.load();
+        job->units_done.store(frames_done + (total > 0 ? done * kVideoUnits / total : 0));
+        {
+          std::string detail;
+          {
+            std::lock_guard lock(run->mutex);
+            detail = run->detail;
+          }
+          std::lock_guard lock(job->mutex);
+          job->detail = detail.empty() ? "Making the videos of " + scene_name : detail;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+      if (run->state.load() == Job::cancelled || job->cancel.load()) {
+        job->state.store(Job::cancelled);
+        return;
+      }
+      if (run->state.load() == Job::failed) {
+        Error e;
+        {
+          std::lock_guard lock(run->mutex);
+          e = run->error;
+        }
+        return finish_job(job, &e);
+      }
+    }
+    finish_job(job, nullptr, {{"scene", scene_id}, {"clips", (*placed)["clips"]}, {"run_job", run_id}, {"cuts", cuts}, {"frames_made", frames.size()}});
+  });
+  answer["job_id"] = job->id;
+  answer["frames_to_make"] = int64_t(frames.size());
+  answer["task_id"] = task;
   return answer;
 }
 

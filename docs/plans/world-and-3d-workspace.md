@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4).
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together.
 
 ## The idea
 
@@ -612,12 +612,75 @@ Not in this step: shapes from a picture (image-to-3D), more than these shapes, t
   two older checks changed (a place without a model is now drawn; a prop now has a stand-in). UI: `ux_stand_in_props.ps1` (a Bench
   changed to a 2.2 m table in Properties, a Kitchen room as the set, seen in World, the lineup and Shot; captures looked at).
 
+## Step 8: a scene as a sequence (design 2026-12-15, approved 2026-12-15, built 2026-12-15)
+
+The goal is consistent video across cuts, and today each shot is made on its own. A scene's shots already share the cast, the set
+and the blocking; this step makes the whole scene in one go, cut in its order, and says where a cut is likely to look wrong.
+
+### 8a: scene.generate (engine)
+- `scene.generate {project, scene, shots?, model?, seconds?, megapixels?, seed?, new_frames?, check_only?, sequence?}`: every shot
+  of the scene in `shot_order` (or the ones named), as one job. The first frames that are missing or out of date are made on the
+  job's thread, one after another (`gen.image`, as `shot.frame`); then, on the engine's thread, each shot gets its clip as
+  `shot.generate` would (a shot with a clip keeps it and gets a new Take), and one `gen.run` makes the videos. The job follows that
+  run to its end, so `jobs.get` of the scene job is the whole progress; cancelling it cancels the run.
+- The clips go on the timeline in the scene's order: a new clip right after the clip of the shot before it (or at the end of the
+  track for the first one), a clip that is already there stays where it is.
+- Every edit of the run is one task: one Undo takes back the frames, the clips and their places.
+- Fails at once, before anything is made, when a shot has no words, no video model is ready, or the scene has no shots.
+
+### 8b: the cuts (engine, words only, nothing is blocked)
+- `gen::scene_cuts(scene, cast, aspect)`: for each cut between two neighbouring shots:
+  - **the line**: with two or more people in the scene, the cameras of the two shots on the two sides of the line through the
+    first two of them: "they swap sides on screen".
+  - **a jump**: the two cameras almost the same (under 0.5 m apart, lenses within 1.3 times, looking within 15 degrees): "the cut
+    will look like a jump; move the camera or change the lens".
+  - **someone missing**: a person in the frame of the shot before and not in this one, and back in the shot after it.
+- `scene.generate` answers them as `cuts`; `check_only: true` answers only them and the shots it would make.
+
+### 8c: the editor
+- "Generate the scene" on a scene's Properties (World) and above the shot list (Shot workspace). It shows the cuts the engine found
+  and the number of shots, then Generate; progress per frame and per video; the clips are in the Edit timeline when it is done.
+
+### 8d: the lab (ComfyUI, no download)
+- The pier scene with three shots (a wide, her side, a close-up), video end to end, cut together; does the bench, the lamp, her coat,
+  her place stay the same across the cuts. In `attome-bench/results/lab-8d-scene-sequence` and the lab record.
+
+### Tests
+- [world]: shots made in order and placed one after another, a shot with a clip kept in its place, the frames reused when the
+  layout did not change, one Undo, the cuts (each of the three found, none for a good pair), check_only making nothing, the early
+  failures. UI: `ux_scene_generate.ps1` (the button, the cuts shown, the clips in the timeline) with the mock engine.
+
+Not in this step: a length per shot (one `seconds` for all; the timeline trims), camera moves (Step 9), dialogue across shots.
+
+### As built (2026-12-15)
+- **Engine**: `scene.generate` in `engine_guides.cpp`. On the call: the shots in order (`gen::shots_in_order`, `shots` limits
+  them), the cuts, and what each shot needs (shot_work: a shot without words fails it at once, as do no model, a scene without shots,
+  and a run of the project already going: G_BUSY). The job's thread makes the missing or out of date first frames with gen.image
+  (progress "Making the first frame of X (i of n)"), then one Finished.apply on the engine's thread puts the frames on their shots,
+  calls shot_generate (run false) for each in order with `at` = the end of the clip before (shot.generate now passes `at` to
+  gen.create_clip), and starts one gen.run over the clips. The thread finds the run's Job and follows it (its progress and words
+  become the scene job's; cancelling the scene job cancels the run; a failed run fails it). All the edits of the apply carry one task
+  (the caller's task_id when there is one, else `scene_<id>`), so project.undo whole_task takes the run back in one step.
+  Nothing changed and no new seed: gen.run finds the clips up to date and makes no new Take (as gen.run always does).
+- **The cuts**: `gen::scene_cuts(scene, cast, aspect)` in atm_gen/world: line (the sides of the two cameras of a cut, from the line
+  through the first two people placed; both cameras at least 0.3 x the distance between them off the line), jump (under 0.5 m, lenses
+  within 1.3 times, 15 degrees), missing (a person seen at their feet, middle or head in the shots before and after and not in this
+  one). Computed on the shots that are made, in their order.
+- **Editor** (`app_scene_gen.cpp`): "Generate the scene" under a scene's form in World and under each scene's shots in the Shot
+  workspace. It asks first (check_only): the shots in order, the cuts in amber ("To look at before (the shots are still made)"),
+  Generate / Cancel. While it runs, the button's place shows a progress bar, the job's words and Stop; the end is said in a toast. The
+  Shot panel's video model choice is used for every shot.
+- **Lab** (experiment 61, `attome-bench/results/lab-8d-scene-sequence`, `pier_cut_v1.mp4`): a three-shot scene from stand-ins only
+  cuts together: the bench, the lamp, her face and coat and the light hold across the cuts; 155 s for the scene.
+- **Tests**: [world] "scene.generate makes a scene's shots in order..." (the three kinds of cut and none for a good pair, check_only
+  making nothing, the early failures, four shots made and placed one after another, frames reused, a new seed giving each clip a second
+  Take, one Undo of a run). UI: `ux_scene_generate.ps1` (the question with a jump, Cancel, Generate from the Shot workspace with its
+  progress, the clips in order in the timeline; captures looked at).
+
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.
 
 ## Next session
 
-1. Build first. On the first machine `setup.cmd -CheckOnly` reported missing: Ninja, uv, Vulkan SDK, vcpkg.
-   `setup.cmd` installs them with winget, clones vcpkg into `.deps` and builds (long the first time).
-   Then run `build/win-msvc-release/bin/attome-editor.exe` and the tests (`atm_tests.exe -r compact`).
-2. Start Step 1.
+Read the Status line and the last step's "as built". The branch builds with the vcvars .bat (see CLAUDE.md "Working on the engine");
+engine tests `atm_tests.exe "[world],[cast]"`, UI tests `tools/uitest/ux_world.ps1`, `ux_shot.ps1`, `ux_stand_in*.ps1`, `ux_agent.ps1`.

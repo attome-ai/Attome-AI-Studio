@@ -8,6 +8,7 @@
 #include <fstream>
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <cstdlib>
 #include <thread>
 
@@ -15,6 +16,7 @@
 #include "atm/api/gen_mock.hpp"
 #include "atm/media/media.hpp"
 #include "atm/base/id.hpp"
+#include "atm/base/rational.hpp"
 #include "atm/gen/stand_in.hpp"
 #include "atm/gen/world.hpp"
 #include "atm/gpu/raster.hpp"
@@ -483,6 +485,115 @@ TEST_CASE("world: shot.generate makes a shot's clip from a first frame, linked t
   CHECK(err(e, "shot.sound", {{"project", project}, {"shot", "Empty"}}).rule == "G_NOT_MADE");
   CHECK(err(e, "shot.sound", {{"project", project}, {"shot", "Wide"}}).rule == "E_MODEL_FILE");
   CHECK(!ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}}).contains("sound_clip"));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("world: scene.generate makes a scene's shots in order, one after another on the timeline, as one task; the cuts", "[world][gpu][gen]") {
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-scenegen");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mio"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Ana"}, {"description", "a woman in a green coat"}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Pier"}, {"place", json::array({{{"entry", "Mio"}, {"position", {-1, 0, 0}}}, {{"entry", "Ana"}, {"position", {1, 0, 0}}}})}});
+  const auto shot = [&](const char *name, json position, json target, double lens) {
+    ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", name}, {"prompt", "They talk."},
+                          {"camera", {{"position", position}, {"target", target}, {"lens_mm", lens}}}});
+  };
+  shot("Wide", {0, 1.6, 6}, {0, 1.0, 0}, 28);
+  shot("Wide again", {0.2, 1.6, 6}, {0, 1.0, 0}, 32); // almost the same camera: a jump
+  shot("Ana close", {1.2, 1.6, 2}, {1, 1.4, 0}, 85);  // Mio not in it, but in the shots on both sides of it
+  shot("Reverse", {0, 1.6, -6}, {0, 1.0, 0}, 28);     // across the line between them
+
+  // The cuts, without making anything.
+  const json check = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"check_only", true}});
+  CHECK(check["shots"] == json::array({"Wide", "Wide again", "Ana close", "Reverse"}));
+  std::map<std::string, std::string> kinds;
+  for (const json &c : check["cuts"])
+    kinds[c["kind"]] += ok(e, "shot.get", {{"project", project}, {"shot", c["after"]}})["name"].get<std::string>() + ";";
+  CHECK(kinds["jump"] == "Wide again;");
+  CHECK(kinds["missing"] == "Ana close;");
+  CHECK(kinds["line"] == "Reverse;");
+  CHECK_FALSE(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}}).contains("clip"));
+  // A good pair: no cut found.
+  const json good = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"check_only", true}, {"shots", {"Wide", "Ana close"}}});
+  INFO(good.dump());
+  CHECK(good["cuts"].empty());
+  // Refused before anything is made.
+  CHECK(err(e, "scene.generate", {{"project", project}, {"scene", "Nope"}}).rule == "G_WORLD");
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "No words"}});
+  CHECK(err(e, "scene.generate", {{"project", project}, {"scene", "Pier"}}).rule == "E_PARAM");
+  ok(e, "shot.delete", {{"project", project}, {"shot", "No words"}});
+
+  auto r = e.call("scene.generate", {{"project", project}, {"scene", "Pier"}, {"seconds", 0.5}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  INFO((r ? r->dump(2).substr(0, 2000) : r.error().message));
+  REQUIRE(r);
+  CHECK((*r)["frames_to_make"] == 4);
+  const auto wait = [&](const std::string &id) {
+    for (int i = 0; i < 6000; ++i) {
+      json state = ok(e, "jobs.get", {{"job_id", id}});
+      if (state["state"] != "running")
+        return state;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return json{{"state", "timeout"}};
+  };
+  const json done = wait((*r)["job_id"]);
+  INFO(done.dump(2).substr(0, 2000));
+  REQUIRE(done["state"] == "done");
+  (void)ok(e, "gen.status", {{"project", project}});
+  // Each shot has its frame and its clip, the clips one after another in the scene's order.
+  std::vector<std::string> clips;
+  std::string end = "0";
+  for (const char *name : {"Wide", "Wide again", "Ana close", "Reverse"}) {
+    const json s = ok(e, "shot.get", {{"project", project}, {"shot", name}});
+    INFO(name);
+    REQUIRE(s["clip"].is_string());
+    CHECK(s["frame"].is_object());
+    clips.push_back(s["clip"]);
+    const json c = ok(e, "project.get", {{"project", project}, {"id", s["clip"]}})["object"];
+    CHECK(c["name"] == name);
+    const auto in = atm::Rational::parse(c["timing"]["record_in"].get<std::string>());
+    REQUIRE(in);
+    CHECK(in->to_string() == end);
+    end = add(*in, *atm::Rational::parse(c["timing"]["duration"].get<std::string>()))->to_string();
+    CHECK(c["media_ref"]["takes"].size() == 1);
+  }
+  CHECK(done["result"]["clips"] == json(clips));
+  // Again with nothing changed: no new frames, the same clips, a second Take each.
+  const json again = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"seconds", 0.5}, {"seed", 7}});
+  CHECK(again["frames_to_make"] == 0);
+  REQUIRE(wait(again["job_id"])["state"] == "done");
+  (void)ok(e, "gen.status", {{"project", project}});
+  for (size_t i = 0; i < clips.size(); ++i)
+    CHECK(ok(e, "project.get", {{"project", project}, {"id", clips[i]}})["object"]["media_ref"]["takes"].size() == 2);
+  // One Undo of the task takes back the frames and the clips of a run (after the Takes that came in, each its own step).
+  ok(e, "shot.update", {{"project", project}, {"shot", "Reverse"}, {"camera", {{"lens_mm", 35}}}}); // a frame out of date: made again
+  const json third = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"seconds", 0.5}, {"shots", {"Reverse"}}});
+  CHECK(third["frames_to_make"] == 1);
+  REQUIRE(wait(third["job_id"])["state"] == "done");
+  (void)ok(e, "gen.status", {{"project", project}});
+  const json frame_before = ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["frame"];
+  const json new_frame = ok(e, "shot.get", {{"project", project}, {"shot", "Reverse"}})["frame"];
+  bool whole = false;
+  for (int i = 0; i < 8 && !whole; ++i)
+    whole = ok(e, "project.undo", {{"project", project}, {"whole_task", true}})["undone"].size() > 1; // the run's: frame and clip together
+  CHECK(whole);
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Reverse"}})["frame"] != new_frame);
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["frame"] == frame_before);
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

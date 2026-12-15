@@ -203,6 +203,7 @@ void App::frame(double dt) {
     }
     draw_export();
     draw_asr_offer();
+    draw_scene_generate_ask();
     draw_shortcuts_sheet();
     draw_settings();
     draw_toasts();
@@ -219,6 +220,7 @@ void App::frame(double dt) {
     draw_workflows();
     draw_export();
     draw_asr_offer();
+    draw_scene_generate_ask();
     draw_toasts();
     run_pending();
     frame_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
@@ -253,6 +255,7 @@ void App::frame(double dt) {
     draw_profiler();
   draw_export();
   draw_asr_offer();
+  draw_scene_generate_ask();
   draw_shortcuts_sheet();
   draw_settings();
   draw_monitor_full();
