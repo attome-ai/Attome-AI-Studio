@@ -219,6 +219,16 @@ void App::cast_set_model(const json &model) {
   if (selected_entity_.empty())
     return;
   const json &entry = object_in(object_in(doc_, "cast"), selected_entity_.c_str());
+  if (atm::gen::uses_stand_in(entry) && model.is_object() && model.size() == 1 && model.contains("scale") &&
+      entry.value("kind", std::string("character")) != "character") {
+    // The viewport's Scale on a thing's or a place's stand-in: its size, all three ways.
+    json size = atm::gen::stand_in_spec(entry)["size_m"];
+    const bool thing = entry.value("kind", std::string()) == "prop";
+    for (json &v : size)
+      v = std::round(std::clamp(v.get<double>() * model["scale"].get<double>(), thing ? 0.02 : 0.0, thing ? 50.0 : 200.0) * 100.0) / 100.0;
+    cast_set_stand_in({{"size_m", size}});
+    return;
+  }
   if (atm::gen::uses_stand_in(entry) && model.is_object() && model.size() == 1 && model.contains("scale")) {
     // The viewport's Scale on a stand-in: the person is taller or shorter, not a model in other units.
     const double height = atm::gen::stand_in_spec(entry)["height_m"].get<double>() * model["scale"].get<double>();
@@ -304,6 +314,104 @@ void App::draw_stand_in_form(const json &entry) {
       char hex[8];
       std::snprintf(hex, sizeof hex, "#%02x%02x%02x", int(std::lround(rgb[0] * 255.0f)), int(std::lround(rgb[1] * 255.0f)), int(std::lround(rgb[2] * 255.0f)));
       pending_ = [this, key, v = std::string(hex)] { cast_set_stand_in({{"colours", {{key, v}}}}); };
+    }
+  }
+  ImGui::Spacing();
+}
+
+// A thing or a place without a model is drawn as a simple shape: which shape, its size in metres, its colours.
+void App::draw_thing_form(const json &entry) {
+  const json spec = atm::gen::stand_in_spec(entry);
+  const bool place = entry.value("kind", std::string()) == "location";
+  section_label("STAND-IN");
+  ImGui::PushStyleColor(ImGuiCol_Text, hexv(look::fg3));
+  ImGui::TextWrapped(place ? "Drawn round the scenes it is the set of until a model is chosen: shots get the ground, the walls or the street from it."
+                           : "Drawn until a model is chosen: shots get its size, place and colour from it.");
+  ImGui::PopStyleColor();
+  // The shape.
+  static const std::vector<std::pair<const char *, const char *>> things = {
+      {"box", "Box"}, {"cylinder", "Cylinder"}, {"bench", "Bench"}, {"chair", "Chair"}, {"table", "Table"},
+      {"post", "Post or pole"}, {"door", "Door"}, {"car", "Car"}, {"tree", "Tree"}};
+  static const std::vector<std::pair<const char *, const char *>> places = {{"ground", "Open ground"}, {"room", "Room"}, {"street", "Street"}};
+  const auto &options = place ? places : things;
+  const std::string now = spec["shape"].get<std::string>();
+  const char *shown = now.c_str();
+  for (const auto &[v, text] : options)
+    if (now == v)
+      shown = text;
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Shape");
+  ImGui::SameLine(110.0f);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##stand_in_shape", shown)) {
+    for (const auto &[v, text] : options) {
+      if (ImGui::Selectable(text, now == v) && now != v)
+        pending_ = [this, value = std::string(v)] { cast_set_stand_in({{"shape", value}}); };
+      ui_mark(std::string("stand_in_shape:") + v);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:stand_in_shape");
+  // The size: width, height, depth, in metres.
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Size (m)");
+  ImGui::SameLine(110.0f);
+  if (!ImGui::IsAnyItemActive())
+    for (int k = 0; k < 3; ++k)
+      stand_in_size_[k] = spec["size_m"][size_t(k)].get<float>();
+  static const char *kAxes[] = {"width", "height", "depth"};
+  const float field = std::max(44.0f, (ImGui::GetContentRegionAvail().x - 12.0f) / 3.0f);
+  for (int k = 0; k < 3; ++k) {
+    if (k > 0)
+      ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputFloat((std::string("##stand_in_size_") + kAxes[k]).c_str(), &stand_in_size_[k], 0.0f, 0.0f, "%.2f");
+    ui_mark(std::string("field:stand_in_") + kAxes[k]);
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+      ImGui::SetTooltip("%s%s", kAxes[k], k == 0 && now == "car" ? " (its length)" : "");
+    const float lo = place ? 0.0f : 0.02f, hi = place ? 200.0f : 50.0f;
+    if (ImGui::IsItemDeactivatedAfterEdit() && stand_in_size_[k] >= lo && stand_in_size_[k] <= hi) {
+      json size = spec["size_m"];
+      size[size_t(k)] = std::round(double(stand_in_size_[k]) * 100.0) / 100.0;
+      pending_ = [this, size] { cast_set_stand_in({{"size_m", size}}); };
+    }
+  }
+  // A lamp on a post.
+  if (!place && now == "post") {
+    bool lamp = spec.value("lamp", false);
+    if (soft_check("stand_in_lamp", "A lamp on top", &lamp))
+      pending_ = [this, lamp] { cast_set_stand_in({{"lamp", lamp}}); };
+  }
+  // The colours, as the picture should show them.
+  std::vector<std::pair<std::string, const char *>> swatches;
+  if (!place)
+    swatches = {{"colour", "Colour"}};
+  else if (now == "room")
+    swatches = {{"floor", "Floor"}, {"walls", "Walls"}};
+  else if (now == "street")
+    swatches = {{"road", "Road"}, {"pavement", "Pavement"}};
+  else
+    swatches = {{"ground", "Ground"}};
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Colour%s", swatches.size() > 1 ? "s" : "");
+  ImGui::SameLine(110.0f);
+  for (size_t i = 0; i < swatches.size(); ++i) {
+    const std::string &key = swatches[i].first;
+    const std::string hex_now = place ? spec["colours"][key].get<std::string>() : spec["colour"].get<std::string>();
+    float rgb[3];
+    for (int k = 0; k < 3; ++k)
+      rgb[k] = float(std::stoi(hex_now.substr(size_t(1 + k * 2), 2), nullptr, 16)) / 255.0f;
+    if (i > 0)
+      ImGui::SameLine(0.0f, 6.0f);
+    ImGui::ColorEdit3(("##stand_in_colour_" + key).c_str(), rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+    ui_mark("field:stand_in_colour_" + key);
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+      ImGui::SetTooltip("%s", swatches[i].second);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      char hex[8];
+      std::snprintf(hex, sizeof hex, "#%02x%02x%02x", int(std::lround(rgb[0] * 255.0f)), int(std::lround(rgb[1] * 255.0f)), int(std::lround(rgb[2] * 255.0f)));
+      pending_ = place ? std::function<void()>([this, key, v = std::string(hex)] { cast_set_stand_in({{"colours", {{key, v}}}}); })
+                       : std::function<void()>([this, v = std::string(hex)] { cast_set_stand_in({{"colour", v}}); });
     }
   }
   ImGui::Spacing();
@@ -662,7 +770,7 @@ void App::draw_cast_inspector() {
     }
     ImGui::Spacing();
     if (atm::gen::uses_stand_in(entry))
-      draw_stand_in_form(entry);
+      entry.value("kind", std::string("character")) == "character" ? draw_stand_in_form(entry) : draw_thing_form(entry);
   }
 
   // anything else worth keeping: a name and a plain value

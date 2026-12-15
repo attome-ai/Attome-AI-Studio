@@ -1,6 +1,7 @@
 // The World workspace: the project's scenes and cast (characters, places, props) as an Outliner, the 3D viewport (and the selected
 // entry's pictures) in the middle and Properties on the right (docs/plans/world-and-3d-workspace.md). Every change is one of the
 // engine's character.* or scene.* Tools; the selection (selected_entity_) is the same as the Cast panel's. Scenes: app_scenes.cpp.
+#include <atm/gen/stand_in.hpp>
 #include "app_support.hpp"
 #include <algorithm>
 #include <cctype>
@@ -511,12 +512,21 @@ void App::draw_viewport() {
           rows.emplace_back(it.key(), &*it);
       std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return lower(a.second->value("name", a.first)) < lower(b.second->value("name", b.first)); });
       for (const auto &[id, entry] : rows) {
+        // A place drawn by its stand-in is a ground, a room or a street, not a thing to line up: drawn when it is selected, round the
+        // lineup in the middle, as the set of a scene is.
+        const bool place_stand_in = k == 1 && !entry->contains("model") && atm::gen::uses_stand_in(*entry);
+        if (place_stand_in && id != selected_entity_)
+          continue;
         SceneItem item;
         if (!entry_model(*entry, "standing", item)) {
           ++without;
           continue;
         }
         item.id = id;
+        if (place_stand_in) {
+          item.placed = true;
+          item.pickable = false;
+        }
         items.push_back(std::move(item));
       }
     }

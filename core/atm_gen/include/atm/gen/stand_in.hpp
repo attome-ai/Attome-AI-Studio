@@ -10,6 +10,13 @@
 //                 "colours": {"skin", "hair", "top", "bottom", "shoes": "#rrggbb"}}   every field may be left out (defaults)
 // and on a placement of a scene (world.hpp):
 //   "pose"?: one of kPoses ("standing" when left out)
+// Things and places (Step 7): a prop or a location without a model is drawn by a simple shape too, so a shot's guides show
+// everything that is in it (where the bench is, how big):
+//   prop:     "stand_in"?: {"shape": one of kThingShapes, "size_m": [width, height, depth] (0.02 to 50), "colour": "#rrggbb",
+//                           "lamp"?: true (a post with a lamp on top)}        the front is +z (a car's is +x)
+//   location: "stand_in"?: {"shape": "ground" | "room" | "street", "size_m": [width, height, depth] (0 to 200),
+//                           "colours": {"ground", "floor", "walls", "road", "pavement": "#rrggbb"}}
+// A shape is guessed once from the name and the description when the entry is made (guess_stand_in).
 // The figure is written as a .glb under the project's .attome/stand_ins, named by a hash of the spec and the pose, so it
 // is made once and the editor and the engine read the same file.
 
@@ -35,16 +42,25 @@ std::string pose_sentence(std::string_view name, std::string_view pose, std::str
 // The pose for a list: "Hand raised".
 std::string pose_label(std::string_view pose);
 
-// True when the entry is drawn by a stand-in: a character without a 3D model.
+constexpr std::array<std::string_view, 9> kThingShapes{"box", "cylinder", "bench", "chair", "table", "post", "door", "car", "tree"};
+constexpr std::array<std::string_view, 3> kPlaceShapes{"ground", "room", "street"};
+
+// True when the entry is drawn by a stand-in: an entry of any kind without a 3D model.
 bool uses_stand_in(const json &entry);
 // The entry's stand-in with every field filled (the defaults where it gives none).
 json stand_in_spec(const json &entry);
-// What is wrong with a "stand_in" value as written above; empty when it is right. `path` gets the field's name.
-std::string stand_in_problem(const json &stand_in, std::string *path = nullptr);
+// What is wrong with a "stand_in" value as written above for an entry of this kind; empty when it is right. `path` gets the field's name.
+std::string stand_in_problem(const json &stand_in, std::string *path = nullptr, std::string_view kind = "character");
+// A thing's or a place's stand-in guessed from its name and description ("Lamp post", "a wooden bench"): shape, and size_m, lamp
+// or colour when the words say them; {} when nothing is known (the defaults then). A person: {}.
+json guess_stand_in(std::string_view kind, std::string_view name, std::string_view description);
+// A thing's and a place's shapes as a .glb file's bytes, standing on y = 0 (a place's floor is at 0).
+std::vector<uint8_t> thing_glb(const json &spec);
+std::vector<uint8_t> place_glb(const json &spec);
 
 // The figure as a .glb file's bytes: one mesh, one part (primitive) per colour, feet on y = 0, facing +z, in metres.
 std::vector<uint8_t> stand_in_glb(const json &spec, std::string_view pose);
-// The figure's file for this entry and pose in the project's folder, written when it is not there yet. Empty, with
+// The stand-in's file for this entry (and pose, for a person) in the project's folder, written when it is not there yet. Empty, with
 // `error` set, when it cannot be written.
 std::string stand_in_file(const std::filesystem::path &project_dir, const json &entry, std::string_view pose, std::string *error = nullptr);
 

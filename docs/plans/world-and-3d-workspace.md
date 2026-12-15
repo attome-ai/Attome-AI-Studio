@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4).
 
 ## The idea
 
@@ -543,6 +543,74 @@ Not in this step: voice input, the agent drawing on the viewport, several agents
   model, so the guides do not show it. The panel shows the agent's Markdown without its ** and a Tool line's IDs by their names.
 - Left for later: pictures the agent looked at are only counted, not shown; the context does not yet say which frame of the
   timeline is shown or what the Shot camera sees; a local model (option B).
+
+## Step 7: stand-ins for props and places (design 2026-12-15, approved 2026-12-15, built 2026-12-15)
+
+The gap: a prop or a place without a 3D model is not drawn (`not_drawn: "no 3D model"`). In the Step 6 run the agent sat Mio "on the
+bench", but the guides had no bench, so the image model is not told where it is or how big; the first frame would invent one. People
+have stand-ins since Step 5; things and places should have them too, so that 3D stays the source of truth for everything in a shot.
+
+What the labs already say: a plain coloured box works for a thing (experiment 56: a thin black post became a lamp post; 59: a bench
+box gave the seat and the video held it). A box for a person failed (a slab), which is why people got a figure; things are mostly
+boxes and cylinders anyway.
+
+### 7a: the shapes (engine, like 5c)
+- A prop without a model gets `stand_in: {shape, size_m: [width, height, depth], colour}`. Shapes, each built from boxes and
+  cylinders and sized to `size_m`: `box`, `cylinder`, `bench` (seat and legs, a back), `chair`, `table`, `post` (a thin pole, a lamp
+  on top when `lamp: true`), `door`, `car` (a body and a cabin), `tree` (a trunk and a crown). Default: box, 0.5 m, grey.
+- The shape is guessed once from the name and description when the entry is made ("Bench" -> bench 1.6 x 0.85 x 0.5, "lamp post"
+  -> post 0.25 x 3.5 x 0.25), from a small table of words in the engine; the user or the agent changes it. Nothing is guessed later.
+- A place (location) without a model gets `stand_in: {shape: ground | room | street, size_m, colours}`: a ground plane, or a floor
+  and three walls (a room), or a road with two pavements (a street). When a scene's set is such a place it is drawn round everything.
+- Files: `.attome/stand_ins/<shape>_<hash>.glb`, as for people; the scene and shot hashes include the spec. Rules: G_CAST for a bad
+  shape, size (0.05-50 m) or colour.
+
+### 7b: the words
+- The framing words already name what is in frame; a stand-in prop is named by its entry's name and description, as a modelled
+  one is ("a wooden park bench on the right").
+
+### 7c: the lab (before 7d is fixed; ComfyUI, no download)
+- The Step 6 scene (Mio sitting on a Bench prop, the close-up and a wide) with: no bench; the bench stand-in grey; the bench stand-in
+  in its colour (wood brown). And a street place stand-in under a wide. Krea 2 first frames at the strength of Step 4; 4 seeds each.
+  Questions: is the bench where the box is, its size right, does she sit on it; does a grey shape stay grey (a bad sign) or become
+  wood from the words; does the street ground help or flatten the picture.
+- The answer sets the defaults (colour from the description or grey; places on or off by default).
+
+### 7d: the editor
+- Properties of a prop or place without a model: a Stand-in section (Shape list, the three sizes in metres, a colour swatch); the
+  Scale handle changes the size. The viewport, lineup and Shot views draw it.
+
+### 7e: tests
+- [world]: each shape's file (parts, its size to 1 cm), the guess from names, the rules, Undo, a model winning, a set drawn round a
+  scene, the shot hash changing with the spec. ux_stand_in_props.ps1: a Bench made, its shape and size changed in Properties, seen
+  in World and Shot; captures looked at.
+
+Not in this step: shapes from a picture (image-to-3D), more than these shapes, textures.
+
+### As built (2026-12-15)
+- **Engine** (`atm_gen/stand_in`): `kThingShapes` (box, cylinder, bench, chair, table, post, door, car, tree) and `kPlaceShapes`
+  (ground, room, street); `thing_glb` (parts body, dark, light: a bench's seat and back in its colour, the legs darker; a post's lamp
+  light) and `place_glb` (parts floor and walls: a room's three walls, a street's pavements). Each is the size asked to a centimetre
+  and stands on the ground. Files `.attome/stand_ins/thing_<shape>_<hash>.glb` and `place_<shape>_<hash>.glb`. `uses_stand_in` is now
+  any entry without a model, so shots draw them and name them in the framing words as a modelled entry is.
+- **The guess** (`guess_stand_in`): once, on `character.create` (and when the kind changes) from the name, else the description; a
+  longer phrase of the description with the name's word goes over it ("Lamp", "a street lamp": a post). A bare "lamp" is a small lamp,
+  not a street lamp. A colour word ("wooden", "iron", "red") sets the colour. What is given in `stand_in` goes over the guess ("a grey
+  bench": the guessed bench, grey). A new `shape` without `size_m` takes that shape's size.
+- **Rules** (G_CAST, per kind): a thing's shape, size (0.02-50 m), colour, `lamp`; a place's shape, size (0-200 m), `colours` floor,
+  walls, ground, road, pavement; a person's fields are refused on a thing and the other way round.
+- **Editor**: Properties of a prop or place without a model has a Stand-in section (Shape, Size width/height/depth in metres, the
+  colour swatch, or a place's two; "A lamp on top" on a post). The viewport's Scale handle on a thing's stand-in scales its size. In the
+  Cast lineup a place drawn by its stand-in is not lined up (a 30 m ground made everyone tiny): it is drawn round the lineup while it
+  is selected, as a scene's set is. Under a set the grid is drawn 5 cm lower (it fought the floor in the depth test).
+- **Lab** (experiment 60, `attome-bench/results/lab-7c-thing-stand-ins`): the bench stand-in gives the seat (side 8 of 8, against a
+  made-up seat each time without it; wide 3 of 4 against 1 of 4); the colour of the shape does not decide the material, the words do,
+  so the default stays the colour guessed from the words, else grey. The street set changed little when the prompt names the street; it
+  stays on when a scene has a set (it costs nothing and gives the camera a floor and walls to place).
+- **Tests**: [world] "a thing or a place without a model stands in as a simple shape of its size" (the guesses, the Tools, the rules,
+  every shape's file and size, a shot drawing and naming the bench, the layout hash changing with the spec, Undo, a room as a set);
+  two older checks changed (a place without a model is now drawn; a prop now has a stand-in). UI: `ux_stand_in_props.ps1` (a Bench
+  changed to a 2.2 m table in Properties, a Kitchen room as the set, seen in World, the lineup and Shot; captures looked at).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

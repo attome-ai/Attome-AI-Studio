@@ -442,6 +442,9 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
     grid.color = kGridColour;
     grid.id = 0;
     grid.lit = false;
+    for (const Placed &p : placed_)
+      if (!p.pickable) // a set: its floor is the ground, the grid just under it (on it, the two fight in the depth test)
+        grid.model = atm::gpu::translation({0.0f, -0.05f, 0.0f});
     items.push_back(grid);
     for (size_t i = 0; i < placed_.size(); ++i) {
       const Placed &p = placed_[i];

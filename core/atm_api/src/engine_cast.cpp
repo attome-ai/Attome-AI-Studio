@@ -30,14 +30,19 @@ json listed(const std::string &id, const json &entry) {
   return out;
 }
 
-// A stand_in as given, checked; `base` is what it is merged onto (character.update: the entry's own; colours merge too).
-Result<json> stand_in_of(const json &given, json base) {
+// A stand_in as given, checked for the entry's kind; `base` is what it is merged onto (character.update: the entry's own; colours
+// merge too). A thing or a place given a new shape without a size takes that shape's own size.
+Result<json> stand_in_of(const json &given, json base, const std::string &kind) {
   std::string field;
-  if (const std::string why = gen::stand_in_problem(given, &field); !why.empty())
+  if (const std::string why = gen::stand_in_problem(given, &field, kind); !why.empty())
     return fail(ErrorCode::InvalidArgument, "G_CAST", "stand_in" + (field.empty() ? std::string() : "." + field) + " " + why + ".", {},
-                "Give {height_m, build, hair, top_length, colours: {skin, hair, top, bottom, shoes}}; every field may be left out.");
+                kind == "prop"       ? "Give {shape, size_m: [width, height, depth], colour, lamp}; every field may be left out."
+                : kind == "location" ? "Give {shape: ground | room | street, size_m, colours: {ground, floor, walls, road, pavement}}."
+                                     : "Give {height_m, build, hair, top_length, colours: {skin, hair, top, bottom, shoes}}; every field may be left out.");
   if (!base.is_object())
     base = json::object();
+  if (kind != "character" && given.contains("shape") && !given.contains("size_m") && base.value("shape", json()) != given["shape"])
+    base.erase("size_m");
   for (auto it = given.begin(); it != given.end(); ++it) {
     if (it.key() == "colours" && base.contains("colours") && base["colours"].is_object())
       base["colours"].update(*it);
@@ -269,9 +274,16 @@ Result<json> Engine::Impl::character_create(const json &params) {
     ATM_TRY(json kept, cast_keep_model(*pr, params["model"]));
     entry["model"] = std::move(kept);
   }
+  // A thing or a place: its shape guessed once from its words; what is given goes over the guess ("a grey bench": the guessed
+  // bench in the colour given).
+  json guess = kind != "character" && !entry.contains("model") ? gen::guess_stand_in(kind, *name, entry.value("description", std::string())) : json::object();
   if (params.contains("stand_in") && !params["stand_in"].is_null()) {
-    ATM_TRY(json stand, stand_in_of(params["stand_in"], json::object()));
+    if (params["stand_in"].contains("shape") && guess.value("shape", json()) != params["stand_in"]["shape"])
+      guess = json::object(); // another shape: nothing of the guess fits it
+    ATM_TRY(json stand, stand_in_of(params["stand_in"], std::move(guess), kind));
     entry["stand_in"] = std::move(stand);
+  } else if (!guess.empty()) {
+    entry["stand_in"] = std::move(guess);
   }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", pr->doc.root().value("id", std::string()) + "/cast/$new:c"}, {"value", std::move(entry)}}})},
@@ -303,10 +315,24 @@ Result<json> Engine::Impl::character_update(const json &params) {
       return fail(ErrorCode::InvalidArgument, "G_CAST", "The cast already has \"" + params["name"].get<std::string>() + "\".", {}, "Pick another name.");
     set("name", params["name"]);
   }
+  const std::string old_kind = entry.value("kind", std::string("character"));
+  std::string kind = old_kind;
   if (params.contains("kind")) {
     if (!params["kind"].is_string() || !known_kind(params["kind"].get<std::string>()))
       return bad_param("kind", "must be character, location or prop");
+    kind = params["kind"].get<std::string>();
     set("kind", params["kind"]);
+  }
+  // Another kind: the stand-in of the old one does not fit; a thing or a place gets one guessed from its words.
+  const bool new_kind = kind != old_kind;
+  if (new_kind && !params.contains("stand_in")) {
+    json guess = kind == "character" ? json::object()
+                                     : gen::guess_stand_in(kind, params.value("name", entry.value("name", std::string())),
+                                                           params.value("description", entry.value("description", std::string())));
+    if (!guess.empty())
+      set("stand_in", std::move(guess));
+    else if (entry.contains("stand_in"))
+      ops.push_back({{"op", "remove"}, {"path", id + "/stand_in"}});
   }
   for (const char *text : {"description", "personality"})
     if (params.contains(text)) {
@@ -396,7 +422,7 @@ Result<json> Engine::Impl::character_update(const json &params) {
       if (entry.contains("stand_in"))
         ops.push_back({{"op", "remove"}, {"path", id + "/stand_in"}});
     } else {
-      ATM_TRY(json stand, stand_in_of(params["stand_in"], entry.value("stand_in", json::object())));
+      ATM_TRY(json stand, stand_in_of(params["stand_in"], new_kind ? json::object() : entry.value("stand_in", json::object()), kind));
       set("stand_in", std::move(stand));
     }
   }

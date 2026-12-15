@@ -109,6 +109,46 @@ struct Part {
           idx.insert(idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
       }
   }
+  // A closed cylinder standing on `base` (its axis along y, or along z when `along_z`), radii rx and rz, `length` long.
+  void cylinder(V base, double rx, double rz, double length, bool along_z = false, int n = 20) {
+    const auto at = [&](double a, double r1, double r2, double t) {
+      return along_z ? V{base.x + r1 * std::cos(a), base.y + r2 * std::sin(a), base.z + t} : V{base.x + r1 * std::cos(a), base.y + t, base.z + r2 * std::sin(a)};
+    };
+    const auto out_n = [&](double a) { return along_z ? unit(V{std::cos(a) / rx, std::sin(a) / rz, 0}) : unit(V{std::cos(a) / rx, 0, std::sin(a) / rz}); };
+    const uint32_t base_i = uint32_t(pos.size());
+    for (int j = 0; j <= n; ++j) { // the side
+      const double a = 2 * kPi * j / n;
+      pos.push_back(at(a, rx, rz, 0));
+      nrm.push_back(out_n(a));
+      pos.push_back(at(a, rx, rz, length));
+      nrm.push_back(out_n(a));
+    }
+    for (uint32_t j = 0; j < uint32_t(n); ++j) {
+      const uint32_t a = base_i + 2 * j;
+      if (along_z)
+        idx.insert(idx.end(), {a, a + 2, a + 1, a + 1, a + 2, a + 3});
+      else
+        idx.insert(idx.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
+    }
+    for (int cap = 0; cap < 2; ++cap) { // the ends
+      const V axis = along_z ? V{0, 0, cap ? 1.0 : -1.0} : V{0, cap ? 1.0 : -1.0, 0};
+      const uint32_t centre = uint32_t(pos.size());
+      pos.push_back(at(0, 0, 0, cap ? length : 0));
+      nrm.push_back(axis);
+      for (int j = 0; j <= n; ++j) {
+        pos.push_back(at(2 * kPi * j / n, rx, rz, cap ? length : 0));
+        nrm.push_back(axis);
+      }
+      for (uint32_t j = 0; j < uint32_t(n); ++j) {
+        const uint32_t a = centre + 1 + j;
+        const bool up = (cap == 1) != along_z;
+        if (up)
+          idx.insert(idx.end(), {centre, a + 1, a});
+        else
+          idx.insert(idx.end(), {centre, a, a + 1});
+      }
+    }
+  }
   // An open elliptical cone from ring c0 (radii x, z) down to ring c1: a coat or a dress below the waist.
   void skirt(V c0, double r0x, double r0z, V c1, double r1x, double r1z, int n = 20) {
     const uint32_t base = uint32_t(pos.size()), w = uint32_t(n + 1);
@@ -160,6 +200,71 @@ const json &defaults() {
   static const json d = {{"height_m", 1.7}, {"build", "medium"}, {"hair", "short"}, {"top_length", "hip"},
                          {"colours", {{"skin", "#d9b49a"}, {"hair", "#3b2a20"}, {"top", "#6b7280"}, {"bottom", "#374151"}, {"shoes", "#1f1f1f"}}}};
   return d;
+}
+
+// Things: each shape's size [width (x), height, depth (z)] and colour when nothing else is said.
+struct ThingDefault {
+  std::string_view shape;
+  double w, h, d;
+  const char *colour;
+};
+constexpr ThingDefault kThingDefaults[] = {
+    {"box", 0.5, 0.5, 0.5, "#8a8a8a"},   {"cylinder", 0.5, 0.9, 0.5, "#8a8a8a"}, {"bench", 1.6, 0.85, 0.5, "#8a8a8a"},
+    {"chair", 0.5, 0.9, 0.5, "#8a8a8a"}, {"table", 1.2, 0.75, 0.8, "#8a8a8a"},   {"post", 0.25, 3.5, 0.25, "#2b2b2b"},
+    {"door", 0.9, 2.1, 0.1, "#8a8a8a"},  {"car", 4.3, 1.5, 1.8, "#4a5568"},      {"tree", 2.5, 5.0, 2.5, "#3f6b35"}};
+const ThingDefault &thing_default(std::string_view shape) {
+  for (const ThingDefault &t : kThingDefaults)
+    if (t.shape == shape)
+      return t;
+  return kThingDefaults[0];
+}
+struct PlaceDefault {
+  std::string_view shape;
+  double w, h, d;
+};
+constexpr PlaceDefault kPlaceDefaults[] = {{"ground", 30, 0, 30}, {"room", 6, 3, 5}, {"street", 40, 0, 14}};
+const PlaceDefault &place_default(std::string_view shape) {
+  for (const PlaceDefault &p : kPlaceDefaults)
+    if (p.shape == shape)
+      return p;
+  return kPlaceDefaults[0];
+}
+const json &place_colours() {
+  static const json c = {{"ground", "#77776e"}, {"floor", "#8a7f70"}, {"walls", "#c9c3b8"}, {"road", "#3d3f44"}, {"pavement", "#8f8f8a"}};
+  return c;
+}
+
+bool size_ok(const json &v, double lo, double hi) {
+  if (!v.is_array() || v.size() != 3)
+    return false;
+  for (const json &x : v)
+    if (!x.is_number() || x.get<double>() < lo || x.get<double>() > hi)
+      return false;
+  return true;
+}
+
+std::string lower(std::string_view text) {
+  std::string out(text);
+  for (char &c : out)
+    c = char(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+// True when `word` is in `text` as a whole word, or its plural ("benches", "lamps"); not inside another ("carpet").
+bool has_word(const std::string &text, std::string_view word) {
+  const auto letter = [&](size_t i) { return i < text.size() && std::isalpha(static_cast<unsigned char>(text[i])) != 0; };
+  for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) {
+    if (at > 0 && letter(at - 1))
+      continue;
+    size_t end = at + word.size();
+    if (text.compare(end, 2, "es") == 0 && !letter(end + 2))
+      end += 2;
+    else if (end < text.size() && text[end] == 's' && !letter(end + 1))
+      end += 1;
+    if (!letter(end))
+      return true;
+  }
+  return false;
 }
 
 void put_glb(std::vector<uint8_t> &out, const std::vector<std::pair<std::string, std::pair<std::array<double, 4>, Part>>> &parts) {
@@ -283,13 +388,42 @@ std::string pose_label(std::string_view pose) {
 }
 
 bool uses_stand_in(const json &entry) {
-  if (!entry.is_object() || entry.value("kind", std::string("character")) != "character")
+  if (!entry.is_object())
     return false;
   const auto model = entry.find("model");
   return model == entry.end() || !model->is_object() || !model->value("path", json()).is_string() || model->value("path", std::string()).empty();
 }
 
 json stand_in_spec(const json &entry) {
+  const std::string kind = entry.is_object() ? entry.value("kind", std::string("character")) : std::string("character");
+  if (kind == "prop" || kind == "location") {
+    const json given = entry.is_object() && entry.contains("stand_in") && entry["stand_in"].is_object() ? entry["stand_in"] : json::object();
+    std::string shape = given.value("shape", std::string());
+    if (kind == "prop") {
+      if (std::find(kThingShapes.begin(), kThingShapes.end(), shape) == kThingShapes.end())
+        shape = "box";
+      const ThingDefault &d = thing_default(shape);
+      json spec = {{"shape", shape}, {"size_m", {d.w, d.h, d.d}}, {"colour", d.colour}, {"lamp", false}};
+      if (given.contains("size_m") && size_ok(given["size_m"], 0.02, 50.0))
+        spec["size_m"] = given["size_m"];
+      if (given.contains("colour") && is_hex_colour(given["colour"]))
+        spec["colour"] = given["colour"];
+      if (given.contains("lamp") && given["lamp"].is_boolean())
+        spec["lamp"] = given["lamp"];
+      return spec;
+    }
+    if (std::find(kPlaceShapes.begin(), kPlaceShapes.end(), shape) == kPlaceShapes.end())
+      shape = "ground";
+    const PlaceDefault &d = place_default(shape);
+    json spec = {{"shape", shape}, {"size_m", {d.w, d.h, d.d}}, {"colours", place_colours()}};
+    if (given.contains("size_m") && size_ok(given["size_m"], 0.0, 200.0))
+      spec["size_m"] = given["size_m"];
+    if (const auto c = given.find("colours"); c != given.end() && c->is_object())
+      for (auto it = c->begin(); it != c->end(); ++it)
+        if (spec["colours"].contains(it.key()) && is_hex_colour(*it))
+          spec["colours"][it.key()] = *it;
+    return spec;
+  }
   json spec = defaults();
   const auto given = entry.is_object() ? entry.find("stand_in") : entry.end();
   if (!entry.is_object() || given == entry.end() || !given->is_object())
@@ -304,12 +438,61 @@ json stand_in_spec(const json &entry) {
   return spec;
 }
 
-std::string stand_in_problem(const json &s, std::string *path) {
+std::string stand_in_problem(const json &s, std::string *path, std::string_view kind) {
   const auto at = [&](const std::string &p, std::string why) {
     if (path)
       *path = p;
     return why;
   };
+  if (kind == "prop") {
+    if (!s.is_object())
+      return at("", "must be {shape, size_m, colour}");
+    for (auto it = s.begin(); it != s.end(); ++it) {
+      const std::string &k = it.key();
+      if (k == "shape") {
+        if (!it->is_string() || std::find(kThingShapes.begin(), kThingShapes.end(), it->get<std::string>()) == kThingShapes.end())
+          return at(k, "must be one of box, cylinder, bench, chair, table, post, door, car, tree");
+      } else if (k == "size_m") {
+        if (!size_ok(*it, 0.02, 50.0))
+          return at(k, "must be [width, height, depth] in metres, each from 0.02 to 50");
+      } else if (k == "colour") {
+        if (!is_hex_colour(*it))
+          return at(k, "must be a colour written \"#rrggbb\"");
+      } else if (k == "lamp") {
+        if (!it->is_boolean())
+          return at(k, "must be true or false (a lamp on top of a post)");
+      } else {
+        return at(k, "is not a field of a thing's stand-in: give shape, size_m, colour or lamp");
+      }
+    }
+    return {};
+  }
+  if (kind == "location") {
+    if (!s.is_object())
+      return at("", "must be {shape, size_m, colours}");
+    for (auto it = s.begin(); it != s.end(); ++it) {
+      const std::string &k = it.key();
+      if (k == "shape") {
+        if (!it->is_string() || std::find(kPlaceShapes.begin(), kPlaceShapes.end(), it->get<std::string>()) == kPlaceShapes.end())
+          return at(k, "must be ground, room or street");
+      } else if (k == "size_m") {
+        if (!size_ok(*it, 0.0, 200.0))
+          return at(k, "must be [width, height, depth] in metres, each from 0 to 200");
+      } else if (k == "colours") {
+        if (!it->is_object())
+          return at(k, "must be {ground, floor, walls, road, pavement}, each \"#rrggbb\"");
+        for (auto c = it->begin(); c != it->end(); ++c) {
+          if (!place_colours().contains(c.key()))
+            return at("colours." + c.key(), "is not a colour of a place: give ground, floor, walls, road or pavement");
+          if (!is_hex_colour(*c))
+            return at("colours." + c.key(), "must be a colour written \"#rrggbb\"");
+        }
+      } else {
+        return at(k, "is not a field of a place's stand-in: give shape, size_m or colours");
+      }
+    }
+    return {};
+  }
   if (!s.is_object())
     return at("", "must be {height_m, build, hair, top_length, colours}");
   for (auto it = s.begin(); it != s.end(); ++it) {
@@ -439,12 +622,179 @@ std::vector<uint8_t> stand_in_glb(const json &given, std::string_view pose) {
   return out;
 }
 
+std::vector<uint8_t> thing_glb(const json &given) {
+  const json spec = stand_in_spec(json{{"kind", "prop"}, {"stand_in", given}});
+  const std::string shape = spec["shape"];
+  const double w = spec["size_m"][0], h = spec["size_m"][1], d = spec["size_m"][2];
+  const double x0 = -w / 2, x1 = w / 2, z0 = -d / 2, z1 = d / 2;
+  Part body, dark, light;
+  if (shape == "box" || shape == "door") {
+    body.box({x0, 0, z0}, {x1, h, z1});
+    if (shape == "door") // a handle, so it has a front (+z)
+      dark.box({x1 - 0.14 * w, 0.47 * h, z1}, {x1 - 0.06 * w, 0.5 * h, z1 + 0.04});
+  } else if (shape == "cylinder") {
+    body.cylinder({0, 0, 0}, w / 2, d / 2, h);
+  } else if (shape == "bench" || shape == "chair") {
+    // A seat at sitting height, four legs and a back at the rear (-z); the front is +z.
+    const double seat = std::min(0.46, h * 0.55), slab = std::max(0.03, h * 0.05), leg = std::clamp(w * 0.04, 0.03, 0.06);
+    body.box({x0, seat - slab, z0}, {x1, seat, z1});
+    for (const double lx : {x0, x1 - leg})
+      for (const double lz : {z0, z1 - leg})
+        body.box({lx, 0, lz}, {lx + leg, seat - slab, lz + leg});
+    body.box({x0, seat, z0}, {x1, h, z0 + std::max(0.03, d * 0.1)});
+  } else if (shape == "table") {
+    const double top = std::max(0.03, h * 0.05), leg = std::clamp(std::min(w, d) * 0.06, 0.03, 0.08);
+    body.box({x0, h - top, z0}, {x1, h, z1});
+    for (const double lx : {x0 + 0.02, x1 - leg - 0.02})
+      for (const double lz : {z0 + 0.02, z1 - leg - 0.02})
+        body.box({lx, 0, lz}, {lx + leg, h - top, lz + leg});
+  } else if (shape == "post") {
+    const double r = std::max(0.02, std::min(w, d) * 0.22);
+    body.cylinder({0, 0, 0}, r * 1.8, r * 1.8, std::min(0.3, h * 0.1)); // the foot
+    body.cylinder({0, 0, 0}, r, r, h * (spec["lamp"].get<bool>() ? 0.9 : 1.0));
+    if (spec["lamp"].get<bool>())
+      light.box({x0, h * 0.9, z0}, {x1, h, z1});
+  } else if (shape == "car") {
+    // The length along x, the front at +x; a body, a cabin set back and in, four wheels.
+    const double wheel = std::min(h * 0.22, w * 0.09);
+    body.box({x0, wheel * 0.8, z0}, {x1, h * 0.58, z1});
+    body.box({x0 + w * 0.22, h * 0.58, z0 + d * 0.06}, {x1 - w * 0.3, h, z1 - d * 0.06});
+    for (const double cx : {x0 + w * 0.18, x1 - w * 0.18})
+      for (const int side : {-1, 1})
+        dark.cylinder({cx, wheel, side > 0 ? z1 - 0.18 * d : z0}, wheel, wheel, 0.18 * d, true);
+  } else if (shape == "tree") {
+    const double trunk = std::max(0.05, w * 0.07);
+    dark.cylinder({0, 0, 0}, trunk, trunk, h * 0.5);
+    body.ellipsoid({0, h * 0.66, 0}, {w / 2, h * 0.34, d / 2});
+  }
+  std::vector<uint8_t> out;
+  put_glb(out, {{"body", {linear_of(spec["colour"]), body}},
+                {"dark", {linear_of(shape == "tree" ? "#5a3d2b" : "#1c1c1c"), dark}},
+                {"light", {linear_of("#f2e6c8"), light}}});
+  return out;
+}
+
+std::vector<uint8_t> place_glb(const json &given) {
+  const json spec = stand_in_spec(json{{"kind", "location"}, {"stand_in", given}});
+  const std::string shape = spec["shape"];
+  const double w = std::max(0.5, spec["size_m"][0].get<double>()), h = spec["size_m"][1], d = std::max(0.5, spec["size_m"][2].get<double>());
+  const double x0 = -w / 2, x1 = w / 2, z0 = -d / 2, z1 = d / 2;
+  const json &c = spec["colours"];
+  Part a, b;
+  std::string ca = c["ground"], cb = c["walls"];
+  if (shape == "ground") {
+    a.box({x0, -0.02, z0}, {x1, 0, z1});
+  } else if (shape == "room") {
+    // A floor, and walls at the back (-z) and both sides; the front is open for the camera.
+    const double wall = 0.1, top = std::max(2.2, h);
+    a.box({x0, -0.02, z0}, {x1, 0, z1});
+    b.box({x0, 0, z0 - wall}, {x1, top, z0});
+    b.box({x0 - wall, 0, z0 - wall}, {x0, top, z1});
+    b.box({x1, 0, z0 - wall}, {x1 + wall, top, z1});
+    ca = c["floor"];
+  } else { // street: the road along x in the middle half, a raised pavement each side
+    const double road = d * 0.5;
+    a.box({x0, -0.02, -road / 2}, {x1, 0, road / 2});
+    b.box({x0, -0.02, z0}, {x1, 0.12, -road / 2});
+    b.box({x0, -0.02, road / 2}, {x1, 0.12, z1});
+    ca = c["road"];
+    cb = c["pavement"];
+  }
+  std::vector<uint8_t> out;
+  put_glb(out, {{"floor", {linear_of(ca), a}}, {"walls", {linear_of(cb), b}}});
+  return out;
+}
+
+json guess_stand_in(std::string_view kind, std::string_view name, std::string_view description) {
+  const std::string n = lower(name), all = lower(std::string(name) + " " + std::string(description));
+  if (kind == "location") {
+    std::string shape = "ground";
+    for (const char *word : {"street", "road", "alley", "avenue", "lane", "crossing", "boulevard"})
+      if (has_word(all, word))
+        shape = "street";
+    for (const char *word : {"room", "kitchen", "office", "bedroom", "bathroom", "hall", "cafe", "café", "bar", "shop", "studio",
+                             "apartment", "flat", "classroom", "library", "restaurant", "interior", "inside", "corridor"})
+      if (has_word(all, word))
+        shape = "room";
+    return {{"shape", shape}};
+  }
+  if (kind != "prop")
+    return json::object();
+  // The name first ("Lamp post" is a post even if its description says "on a bench"), then the description.
+  struct Rule {
+    const char *word, *shape;
+    double w, h, d; // 0: the shape's own size
+    bool lamp;
+  };
+  static const Rule rules[] = {
+      {"lamp post", "post", 0, 0, 0, true}, {"lamppost", "post", 0, 0, 0, true}, {"street light", "post", 0, 0, 0, true},
+      {"streetlight", "post", 0, 0, 0, true}, {"desk lamp", "cylinder", 0.2, 0.45, 0.2, false}, {"table lamp", "cylinder", 0.3, 0.55, 0.3, false},
+      {"street lamp", "post", 0, 0, 0, true}, {"lantern", "cylinder", 0.2, 0.35, 0.2, false},
+      {"lamp", "cylinder", 0.25, 0.45, 0.25, false}, {"pole", "post", 0, 0, 0, false}, {"post", "post", 0, 0, 0, false},
+      {"bench", "bench", 0, 0, 0, false}, {"pew", "bench", 0, 0, 0, false}, {"sofa", "bench", 2.0, 0.85, 0.9, false},
+      {"couch", "bench", 2.0, 0.85, 0.9, false}, {"armchair", "chair", 0.85, 0.95, 0.85, false}, {"stool", "cylinder", 0.38, 0.7, 0.38, false},
+      {"chair", "chair", 0, 0, 0, false}, {"seat", "chair", 0, 0, 0, false}, {"desk", "table", 1.4, 0.75, 0.7, false},
+      {"counter", "box", 2.0, 0.95, 0.6, false}, {"table", "table", 0, 0, 0, false}, {"bed", "box", 1.6, 0.55, 2.05, false},
+      {"door", "door", 0, 0, 0, false}, {"gate", "door", 1.2, 1.5, 0.08, false}, {"truck", "car", 7.0, 3.0, 2.5, false},
+      {"bus", "car", 11.0, 3.2, 2.55, false}, {"van", "car", 5.0, 2.0, 2.0, false}, {"taxi", "car", 0, 0, 0, false},
+      {"car", "car", 0, 0, 0, false}, {"tree", "tree", 0, 0, 0, false}, {"palm", "tree", 3.0, 7.0, 3.0, false},
+      {"bush", "tree", 1.2, 1.0, 1.2, false}, {"barrel", "cylinder", 0.6, 0.9, 0.6, false}, {"bin", "cylinder", 0.5, 0.9, 0.5, false},
+      {"bottle", "cylinder", 0.08, 0.3, 0.08, false}, {"cup", "cylinder", 0.09, 0.1, 0.09, false}, {"mug", "cylinder", 0.09, 0.1, 0.09, false},
+      {"vase", "cylinder", 0.2, 0.4, 0.2, false}, {"pillar", "cylinder", 0.6, 3.5, 0.6, false}, {"column", "cylinder", 0.6, 3.5, 0.6, false},
+      {"suitcase", "box", 0.5, 0.7, 0.25, false}, {"crate", "box", 0.6, 0.6, 0.6, false}, {"fridge", "box", 0.7, 1.8, 0.7, false},
+      {"wardrobe", "box", 1.2, 2.0, 0.6, false}, {"shelf", "box", 1.0, 1.8, 0.35, false}, {"box", "box", 0, 0, 0, false}};
+  // The first rule the name has, else the description's; a longer phrase of the description with the name's word in it goes over
+  // it ("Lamp", "a street lamp": a lamp post).
+  const auto first = [&](const std::string &text) -> const Rule * {
+    for (const Rule &r : rules)
+      if (has_word(text, r.word))
+        return &r;
+    return nullptr;
+  };
+  const Rule *rule = first(n);
+  if (rule)
+    for (const Rule *r = rules; r < rule; ++r)
+      if (std::string_view(r->word).find(rule->word) != std::string_view::npos && has_word(all, r->word)) {
+        rule = r;
+        break;
+      }
+  if (!rule)
+    rule = first(all);
+  json out = json::object();
+  if (rule) {
+    out["shape"] = rule->shape;
+    if (rule->w > 0)
+      out["size_m"] = {rule->w, rule->h, rule->d};
+    if (rule->lamp)
+      out["lamp"] = true;
+  }
+  // A colour said in the words.
+  struct Colour {
+    const char *word, *hex;
+  };
+  static const Colour colours[] = {{"wooden", "#8b5a2b"}, {"wood", "#8b5a2b"}, {"oak", "#9c6b3c"}, {"pine", "#b8894f"},
+                                   {"metal", "#5f646b"},  {"iron", "#3a3d42"},  {"steel", "#7a8088"}, {"stone", "#8d8a82"},
+                                   {"concrete", "#9a9892"}, {"red", "#a51c1a"},  {"blue", "#2a4d8f"}, {"green", "#3f6b35"},
+                                   {"yellow", "#d8b13a"}, {"white", "#e6e3dc"}, {"black", "#1f1f1f"}, {"grey", "#7d7d7d"},
+                                   {"gray", "#7d7d7d"},   {"brown", "#6b4a2f"}, {"orange", "#d2691e"}, {"silver", "#b8bcc2"}};
+  for (const Colour &c : colours)
+    if (has_word(all, c.word)) {
+      out["colour"] = c.hex;
+      break;
+    }
+  return out;
+}
+
 std::string stand_in_file(const std::filesystem::path &project_dir, const json &entry, std::string_view pose, std::string *error) {
   const json spec = stand_in_spec(entry);
-  const std::string p = known_pose(pose) ? std::string(pose) : std::string("standing");
-  const std::string hash = blake3_hex(spec.dump() + "|" + p + "|2"); // the last number: this file's way of drawing
+  const std::string kind = entry.is_object() ? entry.value("kind", std::string("character")) : std::string("character");
+  const bool thing = kind == "prop", place = kind == "location";
+  const std::string p = thing || place ? std::string() : known_pose(pose) ? std::string(pose) : std::string("standing");
+  // The last number: this file's way of drawing (a change of the shapes makes new files).
+  const std::string hash = blake3_hex(spec.dump() + "|" + p + (thing ? "|t1" : place ? "|p1" : "|2"));
   const std::filesystem::path dir = project_dir / ".attome" / "stand_ins";
-  const std::filesystem::path file = dir / (p + "_" + hash.substr(3, 16) + ".glb");
+  const std::string stem = thing ? "thing_" + spec["shape"].get<std::string>() : place ? "place_" + spec["shape"].get<std::string>() : p;
+  const std::filesystem::path file = dir / (stem + "_" + hash.substr(3, 16) + ".glb");
   const auto utf8 = [](const std::filesystem::path &f) {
     const std::u8string u = f.u8string();
     return std::string(u.begin(), u.end());
@@ -453,7 +803,7 @@ std::string stand_in_file(const std::filesystem::path &project_dir, const json &
   if (std::filesystem::exists(file, ec))
     return utf8(file);
   std::filesystem::create_directories(dir, ec);
-  const std::vector<uint8_t> bytes = stand_in_glb(spec, p);
+  const std::vector<uint8_t> bytes = thing ? thing_glb(spec) : place ? place_glb(spec) : stand_in_glb(spec, p);
   // Written beside it and then renamed, so the editor and the engine never read half a file.
   std::random_device rd;
   const std::filesystem::path part = file.string() + "." + std::to_string(rd()) + ".part";
@@ -462,7 +812,7 @@ std::string stand_in_file(const std::filesystem::path &project_dir, const json &
     f.write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
     if (!f) {
       if (error)
-        *error = "The stand-in figure could not be written to " + utf8(dir) + ".";
+        *error = "The stand-in could not be written to " + utf8(dir) + ".";
       std::filesystem::remove(part, ec);
       return {};
     }

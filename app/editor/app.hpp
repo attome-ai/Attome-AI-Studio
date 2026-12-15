@@ -733,6 +733,7 @@ private:
   bool entry_model(const json &entry, const std::string &pose, SceneItem &item) const;
   void cast_set_stand_in(const json &stand_in); // character.update stand_in, for the entry selected
   void draw_stand_in_form(const json &entry);
+  void draw_thing_form(const json &entry); // a prop's or a location's stand-in: shape, size, colour (Step 7d)
   // The one SceneView serves World (0), the Shot workspace's free view (1) and its camera view (2): each keeps its own camera.
   void use_view(int owner);
   int view_owner_ = 0;
@@ -803,6 +804,7 @@ private:
   void ask_cast_model();                                  // a .glb / .gltf file for the open entry's 3D model
   void cast_set_model(const json &model);                 // character.update model: a path, {scale, up}, or null
   float stand_in_height_ = 1.7f;                          // the stand-in's Height field while it is typed in
+  float stand_in_size_[3] = {0.5f, 0.5f, 0.5f};           // a thing's or a place's size fields while they are typed in
   float cast_model_scale_ = 1.0f;                         // the Scale field while it is typed in
   // The user's clip library (library.*), the same in every project.
   json library_items_ = json::array();

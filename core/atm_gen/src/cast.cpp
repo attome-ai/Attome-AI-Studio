@@ -195,7 +195,7 @@ void check_cast(const json &cast, std::vector<Problem> &out) {
       add("voice", "The voice of " + it.key() + " has no path.", "Give the path of a sound file, or take the voice away.");
     if (const auto stand = it->find("stand_in"); stand != it->end() && !stand->is_null()) {
       std::string field;
-      if (const std::string why = stand_in_problem(*stand, &field); !why.empty())
+      if (const std::string why = stand_in_problem(*stand, &field, it->value("kind", std::string("character"))); !why.empty())
         add(field.empty() ? "stand_in" : "stand_in/" + field, "The stand-in of " + it.key() + (field.empty() ? "" : ": " + field) + " " + why + ".",
             "Write it as character.update stand_in takes it, or take it away.");
     }

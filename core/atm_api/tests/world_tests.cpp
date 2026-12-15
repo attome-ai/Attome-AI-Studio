@@ -323,7 +323,8 @@ TEST_CASE("world: shot.render draws a shot's guides from its camera, with a mask
   CHECK(std::abs((*mio)["distance_m"].get<double>() - 5.85) < 0.3);
   CHECK(fs::is_regular_file(u8path((*mio)["mask"].get<std::string>())));
   CHECK((*chair)["in_frame"] == false); // 60 m to the side
-  CHECK((*harbour)["not_drawn"] == "no 3D model");
+  CHECK_FALSE(harbour->contains("not_drawn")); // a place without a model is drawn by its stand-in (Step 7)
+  CHECK((*harbour)["in_frame"] == true);
   // A longer lens: Mio covers more of the frame.
   w.call("shot.update", {{"shot", "Wide"}, {"camera", {{"lens_mm", 85}}}});
   const json tele = w.call("shot.render", {{"shot", "Wide"}, {"width", 320}, {"height", 180}});
@@ -499,7 +500,7 @@ TEST_CASE("world: a person without a model stands in the guides as a figure in t
   CHECK(mio["stand_in"]["colours"]["top"] == "#a51c1a"); // kept
   CHECK(mio["stand_in"]["colours"]["hair"] == "#3e281c");
   CHECK(w.fails("character.update", {{"character", "Mio"}, {"stand_in", {{"build", "huge"}}}}).rule == "G_CAST");
-  CHECK(w.call("character.get", {{"character", "Chair"}})["stand_in"].is_null()); // a prop has none
+  CHECK(w.call("character.get", {{"character", "Chair"}})["stand_in"]["shape"] == "chair"); // a prop has a shape, guessed from its name
 
   // The figure as a file: one part per colour, as tall as asked, a new file for another pose.
   const fs::path project_dir = u8path(w.project);
@@ -552,4 +553,129 @@ TEST_CASE("world: a person without a model stands in the guides as a figure in t
   write_box_glb(w.dir / "mio.glb", 0.5f, 1.7f, 0.3f);
   w.call("character.update", {{"character", "Mio"}, {"model", (w.dir / "mio.glb").string()}});
   CHECK(w.call("character.get", {{"character", "Mio"}})["stand_in"].is_null());
+}
+
+TEST_CASE("world: a thing or a place without a model stands in as a simple shape of its size (Step 7)", "[world]") {
+  // The guess from the words, once, when the entry is made.
+  using atm::gen::guess_stand_in;
+  CHECK(guess_stand_in("prop", "Bench", "") == json{{"shape", "bench"}});
+  CHECK(guess_stand_in("prop", "Lamp post", "an iron lamp post")["lamp"] == true);
+  CHECK(guess_stand_in("prop", "Lamp post", "an iron lamp post")["colour"] == "#3a3d42");
+  CHECK(guess_stand_in("prop", "Old bus", "")["size_m"] == json::array({11.0, 3.2, 2.55}));
+  CHECK(guess_stand_in("prop", "Carpet", "a red carpet") == json{{"colour", "#a51c1a"}}); // "car" is not inside "carpet"
+  CHECK(guess_stand_in("prop", "Benches", "")["shape"] == "bench");
+  CHECK(guess_stand_in("prop", "Lamp", "a brass oil lamp")["shape"] == "cylinder"); // a lamp is small...
+  CHECK(guess_stand_in("prop", "Lamp", "a street lamp by the quay")["shape"] == "post"); // ...unless the words say a street lamp
+  CHECK(guess_stand_in("prop", "Table", "with a lamp on it")["shape"] == "table");     // the name first
+  CHECK(guess_stand_in("prop", "Thing", "") == json::object());
+  CHECK(guess_stand_in("location", "Kitchen", "")["shape"] == "room");
+  CHECK(guess_stand_in("location", "Harbour road", "")["shape"] == "street");
+  CHECK(guess_stand_in("location", "Beach", "")["shape"] == "ground");
+  CHECK(guess_stand_in("character", "Car", "") == json::object());
+
+  World w;
+  // The Tools: the guess is kept on the entry; a new shape without a size takes the shape's size; the rules per kind.
+  w.call("character.create", {{"name", "Bench"}, {"kind", "prop"}, {"description", "a wooden park bench"}});
+  json bench = w.call("character.get", {{"character", "Bench"}});
+  CHECK(bench["stand_in"]["shape"] == "bench");
+  CHECK(bench["stand_in"]["size_m"] == json::array({1.6, 0.85, 0.5}));
+  CHECK(bench["stand_in"]["colour"] == "#8b5a2b");
+  w.call("character.update", {{"character", "Bench"}, {"stand_in", {{"size_m", {2.0, 0.9, 0.6}}}}});
+  CHECK(w.call("character.get", {{"character", "Bench"}})["stand_in"]["size_m"] == json::array({2.0, 0.9, 0.6}));
+  w.call("character.update", {{"character", "Bench"}, {"stand_in", {{"shape", "table"}}}});
+  bench = w.call("character.get", {{"character", "Bench"}});
+  CHECK(bench["stand_in"]["shape"] == "table");
+  CHECK(bench["stand_in"]["size_m"] == json::array({1.2, 0.75, 0.8}));
+  CHECK(bench["stand_in"]["colour"] == "#8b5a2b"); // kept
+  w.call("character.update", {{"character", "Bench"}, {"stand_in", {{"shape", "bench"}}}});
+  CHECK(w.fails("character.update", {{"character", "Bench"}, {"stand_in", {{"shape", "sofa"}}}}).rule == "G_CAST");
+  CHECK(w.fails("character.update", {{"character", "Bench"}, {"stand_in", {{"size_m", {0.0, 1.0, 1.0}}}}}).rule == "G_CAST");
+  CHECK(w.fails("character.update", {{"character", "Bench"}, {"stand_in", {{"height_m", 1.7}}}}).rule == "G_CAST"); // a person's field
+  CHECK(w.fails("character.update", {{"character", "Mio"}, {"stand_in", {{"shape", "bench"}}}}).rule == "G_CAST");   // a thing's field
+  // What is given at the start goes over the guess.
+  w.call("character.create", {{"name", "Grey bench"}, {"kind", "prop"}, {"stand_in", {{"colour", "#8a8a8a"}}}});
+  CHECK(w.call("character.get", {{"character", "Grey bench"}})["stand_in"]["shape"] == "bench");
+  CHECK(w.call("character.get", {{"character", "Grey bench"}})["stand_in"]["colour"] == "#8a8a8a");
+  // Another kind: the stand-in of the old kind goes; a place gets one guessed.
+  w.call("character.create", {{"name", "Old street"}, {"kind", "prop"}});
+  w.call("character.update", {{"character", "Old street"}, {"kind", "location"}});
+  CHECK(w.call("character.get", {{"character", "Old street"}})["stand_in"]["shape"] == "street");
+  // The rules of the whole project.
+  CHECK(atm::gen::stand_in_problem(json{{"shape", "car"}, {"colour", "red"}}, nullptr, "prop") != "");
+  CHECK(atm::gen::stand_in_problem(json{{"shape", "room"}, {"colours", {{"walls", "#ffffff"}}}}, nullptr, "location") == "");
+  CHECK(atm::gen::stand_in_problem(json{{"colours", {{"sky", "#ffffff"}}}}, nullptr, "location") != "");
+
+  // The files: each shape stands on the ground and is the size asked, to a centimetre.
+  const auto load = [&](const std::vector<uint8_t> &glb, const std::string &name) {
+    const fs::path file = w.dir / (name + ".glb");
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char *>(glb.data()), std::streamsize(glb.size()));
+    return atm::gpu::load_gltf(file.string());
+  };
+  for (const std::string_view shape : atm::gen::kThingShapes) {
+    const json spec = {{"shape", shape}, {"size_m", {1.3, 0.9, 0.7}}, {"colour", "#336699"}, {"lamp", shape == "post"}};
+    auto model = load(atm::gen::thing_glb(spec), "thing_" + std::string(shape));
+    INFO(shape);
+    REQUIRE(model);
+    const auto box = atm::gpu::bounds(model->mesh);
+    CHECK(std::abs(box[0].y) < 0.011f);
+    CHECK(std::abs(box[1].y - 0.9f) < 0.011f);
+    if (shape != "post" && shape != "door") { // a post is a pole with its lamp, a door has a handle
+      CHECK(std::abs(box[1].x - box[0].x - 1.3f) < 0.011f);
+      CHECK(std::abs(box[1].z - box[0].z - 0.7f) < 0.011f);
+    }
+    CHECK(model->parts.front().color[2] > model->parts.front().color[0]); // blue: its colour
+  }
+  for (const std::string_view shape : atm::gen::kPlaceShapes) {
+    auto model = load(atm::gen::place_glb({{"shape", shape}, {"size_m", {10, 3, 8}}}), "place_" + std::string(shape));
+    INFO(shape);
+    REQUIRE(model);
+    CHECK(model->parts.size() == (shape == "ground" ? 1u : 2u));
+  }
+
+  // In a shot: the bench is drawn where it stands and named in the framing; a real model wins over the stand-in.
+  w.call("scene.create", {{"name", "Park"}, {"place", json::array({{{"entry", "Bench"}, {"position", {0, 0, 0}}}})}});
+  w.call("shot.create", {{"scene", "Park"}, {"name", "Close"}, {"camera", {{"position", {0, 0.8, 4}}, {"target", {0, 0.4, 0}}, {"lens_mm", 35}}}});
+  auto r = w.engine->call("shot.render", {{"project", w.project}, {"shot", "Close"}, {"width", 320}, {"height", 180}});
+  if (!r && r.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << r.error().message);
+    return;
+  }
+  REQUIRE(r);
+  REQUIRE((*r)["placements"].size() == 1);
+  const json &drawn = (*r)["placements"][0];
+  CHECK_FALSE(drawn.contains("not_drawn"));
+  CHECK(drawn["in_frame"] == true);
+  CHECK(drawn["covers"].get<double>() > 0.05);
+  CHECK((*r)["framing"].get<std::string>().find("Bench") != std::string::npos);
+  CHECK(fs::exists(u8path(w.project) / ".attome" / "stand_ins"));
+  bool thing_file = false;
+  for (const auto &f : fs::directory_iterator(u8path(w.project) / ".attome" / "stand_ins"))
+    thing_file = thing_file || f.path().filename().string().rfind("thing_bench_", 0) == 0;
+  CHECK(thing_file);
+  // The layout of the shot changes with the stand-in (a new first frame is made for a new size or colour).
+  const auto layout = [&] {
+    const json scenes = w.engine->call("project.get", {{"project", w.project}, {"id", w.call("scene.get", {{"scene", "Park"}})["id"]}}).value();
+    json cast = json::object();
+    for (const char *who : {"Bench", "Mio"}) {
+      const std::string id = w.call("character.get", {{"character", who}})["id"];
+      cast[id] = w.engine->call("project.get", {{"project", w.project}, {"id", id}}).value()["object"];
+    }
+    const json scene = scenes.contains("object") ? scenes["object"] : scenes;
+    const json &shots = scene["shots"];
+    return atm::gen::shot_layout(scene, shots.begin().value(), cast);
+  };
+  const std::string layout_before = layout();
+  w.call("character.update", {{"character", "Bench"}, {"stand_in", {{"colour", "#204060"}}}});
+  CHECK(layout() != layout_before);
+  // Undo takes the colour back.
+  w.call("project.undo", json::object());
+  CHECK(w.call("character.get", {{"character", "Bench"}})["stand_in"]["colour"] == "#8b5a2b");
+  // A set that is a place: drawn round everything.
+  w.call("character.create", {{"name", "Kitchen"}, {"kind", "location"}});
+  w.call("scene.update", {{"scene", "Park"}, {"set", "Kitchen"}});
+  CHECK(w.engine->call("shot.render", {{"project", w.project}, {"shot", "Close"}, {"width", 320}, {"height", 180}}));
+  bool place_file = false;
+  for (const auto &f : fs::directory_iterator(u8path(w.project) / ".attome" / "stand_ins"))
+    place_file = place_file || f.path().filename().string().rfind("place_room_", 0) == 0;
+  CHECK(place_file);
 }
