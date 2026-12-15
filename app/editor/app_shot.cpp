@@ -103,6 +103,7 @@ void App::draw_shot_workspace() {
   draw_shots_panel();
   draw_shot_view();
   draw_shot_properties();
+  draw_agent("Agent##shot", "Shot");
 }
 
 void App::build_layout_shot(unsigned dock_id, bool force) {

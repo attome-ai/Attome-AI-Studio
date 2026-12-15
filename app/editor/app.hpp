@@ -334,6 +334,31 @@ private:
   void draw_inspector();
   void draw_history();
   void draw_profiler();
+  // The Agent panel (app_agent.cpp, docs/plans/world-and-3d-workspace.md Step 6): a conversation with the agent program the engine runs
+  // (agent.send / agent.read). One window in each workspace (`window`), docked under that workspace's `beside` panel the first time; all
+  // show the same conversation.
+  void draw_agent(const char *window, const char *beside);
+  void agent_poll();
+  void agent_send();
+  void agent_open_conversation(const std::string &id);
+  std::vector<std::string> agent_context() const; // the lines sent with a message: the workspace and what is selected in it
+  struct AgentUi {
+    std::string project;      // the project the conversation below belongs to
+    std::string conversation; // "" with fresh: the next message starts a new one
+    bool fresh = false;
+    json events = json::array(), conversations = json::array();
+    size_t count = 0; // events read so far
+    bool running = false, checked = false, ready = false;
+    std::string job, detail, hint;
+    double next_poll = 0.0;
+    char input[8192] = {};
+    std::set<std::string> removed;   // context lines taken off with their x (until they change)
+    std::set<std::string> open_tools; // tool calls shown with their parameters and answer
+    std::set<std::string> docked;     // windows already put in their place
+    bool to_end = false;              // scroll to the newest event
+    bool focus_input = false;
+  } agent_;
+  bool show_agent_ = false;
   void draw_export();
   void draw_asr_offer(); // "Auto captions" without a speech model: offers the download, then goes on with the captions
   bool open_project_has_clips() const;

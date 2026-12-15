@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named).
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15.
 
 ## The idea
 
@@ -438,8 +438,114 @@ Blender 5.2 is installed but not needed: the engine can write the stand-in itsel
 - Not in this step: colours read from the portrait by themselves (could come later from a vision model), hands and
   fingers, a camera move during the shot, image-to-3D models.
 
+## Step 6: the Agent panel (design 2026-12-15, approved with option C)
+
+The goal: in any workspace, type "put Mara on the bench, sitting, and make shot 2 a close-up from her left", watch the
+agent do it with the same Tools, see the edits appear in the viewport, and undo the whole turn in one step.
+
+What exists: the engine has no language model of its own (no `llm` provider is built yet; MASTER_PLAN lists an
+OpenAI-compatible adapter and a native Anthropic one, neither written). It does have `attome mcp --stdio`, which serves
+every Tool to an agent program, and the editor already shows edits made by others as the revision moves. The skills
+(`skill.list`/`skill.get`) are written for a strong agent.
+
+### 6a: who answers (the choice to make)
+
+| Option | What it is | For | Against |
+|---|---|---|---|
+| A. An agent program over pipes (recommended first) | The editor starts the user's agent program as a child process, with Attome's MCP server as its only tool source, and reads its answers as a stream. First program: Claude Code (`claude -p --input-format stream-json --output-format stream-json --mcp-config <attome mcp --stdio>`), which is installed here | Small to build (the loop, the tools and the skills already exist); strongest agent; the same path as an outside agent, so what works in the panel works from the terminal | Needs the user's own Claude account (it is not a key Attome asks for, but it is an account); not offline |
+| B. A local model, loop run by the engine | An `llm` provider (OpenAI-compatible: Ollama, LM Studio, llama.cpp server that the user runs; later a managed runtime over pipes) and an `agent.*` Tool set in the engine that runs the tool loop itself | Offline, no account; fits the "no API keys" rule best | Much bigger (the tool loop, context, a small Tool set for weak models); local models are weak at long tool use (MASTER_PLAN risk 8); a model download |
+| C. Both behind one panel | The panel talks to an "agent backend"; A first, B added later as a second backend | The panel and the turn/undo design are built once | B still has to be built later |
+
+Recommendation: C, building A now and leaving B for a later step. The panel is the same either way; only the
+backend changes.
+
+### 6b: the panel
+
+- A dockable window "Agent" in every workspace (Edit, World, Shot, ...), docked at the right under Properties by
+  default, toggled with a key (Ctrl+L) and in the View menu.
+- A conversation: the user's messages; the agent's text; each Tool call shown as one collapsed line ("scene.update:
+  moved Mara, pose sitting") that opens to its parameters and answer; images the agent looks at shown small.
+- A text box at the bottom; Enter sends, Shift+Enter is a new line; Stop ends the turn (the child is stopped; a job it
+  started keeps running and is shown as a job).
+- Context goes with each message, short and visible as chips above the box: the open project, the workspace, the
+  selection (a cast entry, a scene, a placement, a shot, timeline clips). A chip can be removed before sending.
+- One conversation per project, saved in the project folder (`.attome/agent/<id>.jsonl`), so it is there after a
+  restart; "New conversation" starts another. It is not part of the project document and not in Undo.
+
+### 6c: a turn is one Undo step
+
+- Every edit the agent makes in a turn is grouped: the panel asks the engine to open a group before the turn and close
+  it after (`history.group_begin` / `history.group_end`, or a group id passed to the MCP session; whichever the history
+  module allows with less change: to be checked first). "Undo" in the editor then takes back the whole turn; History
+  shows it as "Agent: <the first words of the message>".
+- If the history module cannot group across separate calls, the fallback is a "Undo this turn" button on the turn,
+  which undoes back to the revision before it.
+
+### 6d: safety and limits
+
+- Only Attome's Tools are given to the agent (no shell, no file writes outside them); `models.fetch`,
+  `comfyui.install` and `blender.install` (downloads) ask in the panel before running, with the size.
+- Long Tools (generation, render) already are jobs; the panel shows their progress and does not block.
+
+### 6e: tests
+
+- Engine: the group/undo of a turn (several edits, one Undo), and the conversation file.
+- UI (mock engine): a fake agent program that prints a fixed stream (text, two Tool calls, an answer) stands in for
+  Claude Code, so ux_agent.ps1 checks the panel, the chips, Stop and one-step Undo without a network or an account.
+- By hand once with Claude Code: the sentence in the goal above, in the World workspace, captures looked at.
+
+Not in this step: voice input, the agent drawing on the viewport, several agents at once, a local model (option B).
+
+### Step 6: as built
+
+- Where the agent runs: in the engine, as a job, not in the editor. `agent.send {project, message, context?, conversation?, new?}`
+  starts the agent program and answers job_id, conversation, turn and task; `agent.read {project, conversation?, after?}` gives the
+  events from an index on, whether a turn is running (and its job), and the project's conversations; `agent.status` says whether a
+  program was found. So the command line can do it too, and the engine tests run it.
+- The program: `ATTOME_AGENT` (a path; a .cmd runs through cmd.exe), else Claude Code (`claude.exe` on the PATH or in
+  `%USERPROFILE%\.local\bin`, or the npm `claude.cmd`). It is started in the project folder with `-p --output-format stream-json
+  --verbose --tools "" --strict-mcp-config --mcp-config {attome: attome.exe mcp --stdio} --allowedTools mcp__attome
+  --append-system-prompt <the project and the rules> --disallowedTools <downloads, agent_send> --session-id|--resume <uuid> -- <the
+  message>`: no built-in tools (no shell, no files), only Attome's. The first turn makes the session (a UUID kept in the conversation
+  file); later turns resume it. stdin is empty; stdout and stderr are read line by line; the program and what it starts are in a Windows
+  job object, so Stop ends them all.
+- A turn is one task: the engine sets `ATTOME_TASK=agent_<conversation>_<turn>` in the program's environment; `attome mcp` and
+  `attome call` add it to every call as `task_id`. In the engine, a call's `task_id` now also tags every edit the Tool makes through
+  its own patches (scene.create, shot.update, ...), not only project.patch. `project.undo` / `project.redo` take `whole_task: true`:
+  the ChangeSet and the ones next to it in the same task. The editor's Undo and Redo always pass it, so the two edits of shot.sound
+  (already one task) also go back together now.
+- The conversation file: `.attome/agent/<cv_id>.jsonl`, one event a line: start (session, title), user (text, context, task), session,
+  text, tool (id, name as `scene.update`, input), result (id, ok, text, images), log (lines that are not the stream), done (ok, text,
+  steps, cost_usd, stopped). A program that ends without a result gives a done with its last lines ("Please run /login").
+- Downloads: models_fetch, comfyui_install, blender_install and ytdlp_install are not given to the agent at all (instead of asking in
+  the panel): the prompt tells it to name what is missing with its size, and the user gets it in the editor. video_fetch stays (a
+  video the user asks for by its address).
+- The panel: View > Agent or Ctrl+J, in Edit (under the Inspector), World (under Properties) and Shot (under the Shot panel): one
+  window per workspace (`Agent##edit`, `##world`, `##shot`), docked by splitting that panel the first time, all showing the same
+  conversation. Not in the Workflows workspace. A header with Conversations (New conversation, the earlier ones by their first words)
+  and x; the conversation (the message in a box with the lines that went with it; the agent's text; each Tool call one line with a dot,
+  green done, red refused, orange running, a click opens its parameters and answer; "Stopped." or the error in red; "Undo this turn"
+  while the turn's edits are the newest); chips for the context (workspace, open scene, selected placement / cast entry / shot / clip,
+  the playhead in Edit), shown without IDs and sent with them, each with an x to leave it out; the box (Enter sends, Ctrl+Enter a new
+  line: Dear ImGui has no Shift+Enter there) and Send or Stop. The History panel writes "Agent: " before the agent's edits. Polls
+  agent.read every 0.25 s while a turn runs, every 2 s otherwise. Off by default (it takes room from the panel above it).
+- Tests: [agent] (the edits of one task undone and redone together, an internal patch joining the task, a call after it not; a turn
+  with a stand-in .cmd: the events in order, the task in the program's environment, the next turn in the same conversation, new: true,
+  conversation names refused; a program that stops without answering; Stop of a running turn under cmd.exe in under 5 s; no program).
+  ux_agent.ps1 (World: Ctrl+J, the chips, one taken off, a message, two real edits made by the stand-in with attome call, the Tool line
+  opened, Undo this turn takes both back and only them, a running turn stopped, the panel in Shot and Edit; captures looked at).
+  By hand with Claude Code 2.1.347 from the command line: two turns in one conversation (resumed), two character.create calls tagged
+  with the turn's task, one project.undo whole_task took both back. About $0.30 a short turn.
+  And in the editor (World, the scene Pier open, a Bench prop and Mio standing): "Put Mio on the bench, sitting, and make the shot Wide a
+  close-up of her from her left." One turn, $0.16: scene.get, character.get, scene.update (moved onto the bench, sitting),
+  shot.update (85 mm, at her left at seated head height), shot.render to look, one more shot.update, shot.render. The figure sat down in
+  the viewport while the agent worked; the three edits were one task in the History. The agent said by itself that the Bench has no 3D
+  model, so the guides do not show it. The panel shows the agent's Markdown without its ** and a Tool line's IDs by their names.
+- Left for later: pictures the agent looked at are only counted, not shown; the context does not yet say which frame of the
+  timeline is shown or what the Shot camera sees; a local model (option B).
+
 ## Later
-- Step 6: an Agent panel docked in every workspace, using the same Tools.
+- Option B of Step 6: a local model as a second backend for the Agent panel.
 
 ## Next session
 

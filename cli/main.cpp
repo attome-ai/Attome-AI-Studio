@@ -2,6 +2,7 @@
 // one; otherwise the same Engine runs in this process (one-shot mode) and saves before it exits.
 
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -119,6 +120,14 @@ bool wait_for_daemon(const std::string &endpoint, bool up, int timeout_ms) {
   return false;
 }
 
+// ATTOME_TASK set (the editor's Agent panel sets it for the agent program it starts): every call joins that task, so the edits of one turn
+// are undone together (project.undo whole_task).
+void with_task(json &params) {
+  const char *task = std::getenv("ATTOME_TASK");
+  if (task && *task && params.is_object() && !params.contains("task_id"))
+    params["task_id"] = task;
+}
+
 // `attome mcp --stdio`: one JSON-RPC message per line on stdin and stdout (MCP stdio transport); logs go to stderr.
 // Tools run in the daemon, started on demand, so an agent and the editor share one live project. With --daemon never
 // they run in this process instead.
@@ -164,8 +173,11 @@ int serve_mcp(const Options &opt) {
       return {{"ok", true}, {"result", std::move(*r)}};
     return {{"ok", false}, {"error", atm::error_to_json(r.error())}};
   };
-  atm::api::McpServer server(opt.daemon == "never" ? atm::api::ToolCaller(local_call)
-                                                   : atm::api::ToolCaller(daemon_call));
+  atm::api::McpServer server([&](const std::string &tool, const json &given) {
+    json params = given;
+    with_task(params);
+    return opt.daemon == "never" ? local_call(tool, params) : daemon_call(tool, params);
+  });
   std::fprintf(stderr, "attome %s: MCP server on stdio (%s)\n", atm::api::kEngineVersion,
                opt.daemon == "never" ? "in-process engine" : opt.endpoint.c_str());
   std::string line;
@@ -608,6 +620,7 @@ int main(int argc, char **argv) {
       exit_status = finish(opt, {{"ok", false}, {"error", {{"message", "The parameters are not a JSON object."}, {"hint", "Write them as {\"project\": \"Demo.attome\", ...}."}}}});
       return;
     }
+    with_task(params);
     // A Tool that starts a job (comfyui.install, asr.transcribe, render.sequence, ...) answers at once with job_id. Without a daemon the job
     // lives in this process, so the command stays until it has ended and answers with how it ended: {..., "job": <the last jobs.get>}.
     const bool remote = opt.daemon != "never" && bool(atm::api::connect(opt.endpoint));

@@ -17,6 +17,11 @@ void App::shortcuts() {
     shortcuts_open_ = !shortcuts_open_;
   if (io.WantTextInput || project_path_.empty() || export_open_ || export_sheet_)
     return;
+  if (io.KeyCtrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_J, false)) { // the Agent panel, in every workspace
+    show_agent_ = !show_agent_;
+    agent_.focus_input = show_agent_;
+    return;
+  }
   // F6 and Shift+F6 take the keys from panel to panel (Timeline, Media, Monitor, Inspector). In a panel a ring shows the widget the keys are
   // on, the arrows, Tab, Space, Enter, Home and End are the panel's, and every other key is still the editor's. Esc, or a click, gives them back.
   if (ws_ != Workspace::Edit || io.MouseClicked[0])

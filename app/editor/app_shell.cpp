@@ -248,6 +248,7 @@ void App::frame(double dt) {
   sync_pick_preview();
   draw_inspector();
   draw_history();
+  draw_agent("Agent##edit", "Inspector");
   if (show_profiler_)
     draw_profiler();
   draw_export();
@@ -484,6 +485,11 @@ void App::draw_menu() {
         pending_ = [this, tid = selected_track_] { delete_track(tid); };
     });
     menu("View", [&] {
+      if (ImGui::MenuItem("Agent", "Ctrl+J", show_agent_, open)) {
+        show_agent_ = !show_agent_;
+        agent_.focus_input = show_agent_;
+      }
+      ImGui::Separator();
       if (ImGui::MenuItem("Fit the film in the timeline", "Shift+Z", false, open))
         fit_pending_ = true;
       if (ImGui::MenuItem("Full screen preview", "Ctrl+F", mon_full_, open))

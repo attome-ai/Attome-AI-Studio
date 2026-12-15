@@ -359,6 +359,8 @@ Result<json> Engine::Impl::project_patch(const json &params) {
     cs.label = pit->value("label", "");
   }
   cs.task = params.value("task_id", cs.task);
+  if (cs.task.empty())
+    cs.task = call_task; // an edit a Tool makes for a call with a task_id joins that task
   cs.forward = std::move(res.ops);
   cs.inverse = std::move(res.inverse);
   const int parent = pr->hist.head();
@@ -375,27 +377,32 @@ Result<json> Engine::Impl::project_patch(const json &params) {
   return out;
 }
 
-Result<json> Engine::Impl::step_history(Project &pr, int steps, bool undo) {
+Result<json> Engine::Impl::step_history(Project &pr, int steps, bool undo, bool whole_task) {
   json moved = json::array();
+  // One move along the tree: the ChangeSet taken back or done again, or -1 at the end.
+  const auto next_of = [&](int cur) -> int {
+    if (undo)
+      return cur; // -1: nothing to undo
+    const auto &next = pr.hist.children_of(cur);
+    return next.empty() ? -1 : next.back(); // the most recent branch
+  };
   for (int i = 0; i < steps; ++i) {
-    const int cur = pr.hist.head();
-    int to = -1;
-    if (undo) {
-      if (cur < 0)
-        break;
-      to = pr.hist.nodes()[size_t(cur)].parent;
-    } else {
-      const auto &next = pr.hist.children_of(cur);
-      if (next.empty())
-        break;
-      to = next.back(); // the most recent branch
+    const int first = next_of(pr.hist.head());
+    if (first < 0)
+      break;
+    const std::string task = pr.hist.nodes()[size_t(first)].task;
+    for (int cs = first; cs >= 0;) {
+      const int to = undo ? pr.hist.nodes()[size_t(cs)].parent : cs;
+      ATM_CHECK(travel(pr, to));
+      const auto &nodes = pr.hist.nodes();
+      moved.push_back(nodes[size_t(cs)].id);
+      const json record = {{"k", "head"}, {"to", to < 0 ? json(nullptr) : json(nodes[size_t(to)].id)}};
+      ATM_CHECK(journal_write(pr, record.dump()));
+      touched(pr);
+      // A whole task (an agent's turn, an edit made in several calls): on while the next ChangeSet belongs to it too.
+      const int after = next_of(pr.hist.head());
+      cs = whole_task && !task.empty() && after >= 0 && pr.hist.nodes()[size_t(after)].task == task ? after : -1;
     }
-    ATM_CHECK(travel(pr, to));
-    const auto &nodes = pr.hist.nodes();
-    moved.push_back(nodes[size_t(undo ? cur : to)].id);
-    const json record = {{"k", "head"}, {"to", to < 0 ? json(nullptr) : json(nodes[size_t(to)].id)}};
-    ATM_CHECK(journal_write(pr, record.dump()));
-    touched(pr);
   }
   if (moved.empty())
     return fail(ErrorCode::NotFound, undo ? "R_HISTORY_START" : "R_HISTORY_END",
@@ -408,12 +415,12 @@ Result<json> Engine::Impl::step_history(Project &pr, int steps, bool undo) {
 
 Result<json> Engine::Impl::project_undo(const json &params) {
   ATM_TRY(Project *pr, project(params));
-  return step_history(*pr, std::max(1, params.value("steps", 1)), true);
+  return step_history(*pr, std::max(1, params.value("steps", 1)), true, params.value("whole_task", false));
 }
 
 Result<json> Engine::Impl::project_redo(const json &params) {
   ATM_TRY(Project *pr, project(params));
-  return step_history(*pr, std::max(1, params.value("steps", 1)), false);
+  return step_history(*pr, std::max(1, params.value("steps", 1)), false, params.value("whole_task", false));
 }
 
 Result<json> Engine::Impl::project_validate(const json &params) {
@@ -517,10 +524,16 @@ Result<json> Engine::call(std::string_view tool, const json &params) {
     return fail(ErrorCode::NotFound, "RPC_METHOD_NOT_FOUND", "There is no Tool named \"" + std::string(tool) + "\".",
                 {}, "List the Tools with: attome tools");
   ATM_PROFILE_SCOPE(it->second->name);
-  impl_->apply_finished();
+  impl_->apply_finished(); // before the call's task is set: what jobs finished is not part of it
   static const json empty = json::object();
   if (!params.is_object() && !params.is_null())
     return bad_param("params", "must be an object");
+  const auto task = params.is_object() ? params.find("task_id") : params.end();
+  struct TaskScope {
+    std::string &slot;
+    ~TaskScope() { slot.clear(); }
+  } scope{impl_->call_task};
+  impl_->call_task = task != params.end() && task->is_string() ? task->get<std::string>() : std::string();
   try {
     return (impl_.get()->*(it->second->fn))(params.is_null() ? empty : params);
   } catch (const std::exception &e) { // third-party code must not throw across the module boundary

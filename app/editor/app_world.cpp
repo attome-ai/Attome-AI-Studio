@@ -106,6 +106,7 @@ void App::draw_world() {
   draw_asset_view();
   draw_viewport();
   draw_world_properties();
+  draw_agent("Agent##world", "Properties");
 }
 
 void App::build_layout_world(unsigned dock_id, bool force) {

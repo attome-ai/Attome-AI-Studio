@@ -1651,7 +1651,8 @@ void App::split_at_playhead() {
 
 void App::history_step(bool undo) {
   json result;
-  if (rpc(undo ? "project.undo" : "project.redo", {{"project", project_path_}}, result)) {
+  // whole_task: the edits made together (an agent's turn, an edit in several calls) go back and come again together.
+  if (rpc(undo ? "project.undo" : "project.redo", {{"project", project_path_}, {"whole_task", true}}, result)) {
     // What was taken back or done again, by the name it has in the History.
     const json &moved = result[undo ? "undone" : "redone"];
     std::string what;

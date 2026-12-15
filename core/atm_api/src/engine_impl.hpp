@@ -292,6 +292,8 @@ struct Engine::Impl {
        // the "project" strings callers used
   std::unordered_map<std::string_view, const Tool *> by_name;
   bool shutdown = false;
+  std::string call_task; // the task_id of the Tool call being run: every edit it makes joins that task (an agent's turn is one)
+  std::map<std::string, std::shared_ptr<Job>> agent_jobs; // conversation file (absolute) -> the turn answering in it
   Clock::time_point started = Clock::now();
   std::map<std::string, std::shared_ptr<Job>> jobs;
   std::vector<std::shared_ptr<gen::Provider>> providers;
@@ -315,7 +317,7 @@ struct Engine::Impl {
   Result<json> project_inspect(const json &params);
   Result<json> project_get(const json &params);
   Result<json> project_patch(const json &params);
-  Result<json> step_history(Project &pr, int steps, bool undo);
+  Result<json> step_history(Project &pr, int steps, bool undo, bool whole_task = false);
   Result<json> project_undo(const json &params);
   Result<json> project_redo(const json &params);
   Result<json> project_validate(const json &params);
@@ -511,6 +513,9 @@ struct Engine::Impl {
   Result<json> shot_generate(const json &params);
   Result<json> shot_frame(const json &params);
   Result<json> shot_sound(const json &params);
+  Result<json> agent_status(const json &params);
+  Result<json> agent_send(const json &params);
+  Result<json> agent_read(const json &params);
   std::string shot_video_model() const;
   Result<ShotWork> shot_work(const json &params, bool need_prompt);
   // The guides and the first frame, kept on the shot (frame: {path, seed, layout}); the ops that keep it are added to `ops`.
