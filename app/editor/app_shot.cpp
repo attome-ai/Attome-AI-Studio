@@ -628,7 +628,7 @@ void App::draw_shots_panel() {
       dl->AddText(ImVec2(p.x + 18.0f, p.y + rh * 0.5f - text_size(shown.c_str()).y * 0.5f), hex(selected ? look::fg : look::fg2), shown.c_str());
       ImGui::PopFont();
       dl->AddText(ImVec2(p.x + row_w - text_size(lens).x - 10.0f, p.y + rh * 0.5f - text_size(lens).y * 0.5f), hex(look::fg3), lens);
-      if (atm::gen::camera_moves(*shot)) { // a camera that moves: an arrow before the lens
+      if (atm::gen::shot_moves(*scene, *shot)) { // a shot that moves (its camera, or people in it): an arrow before the lens
         const float ax = p.x + row_w - text_size(lens).x - 26.0f, ay = p.y + rh * 0.5f;
         dl->AddLine(ImVec2(ax - 6.0f, ay), ImVec2(ax + 5.0f, ay), hex(look::accent2), 1.5f);
         dl->AddTriangleFilled(ImVec2(ax + 8.0f, ay), ImVec2(ax + 3.0f, ay - 4.0f), ImVec2(ax + 3.0f, ay + 4.0f), hex(look::accent2));
@@ -706,7 +706,12 @@ void App::draw_shot_view() {
   const float aspect = float(std::max(1, canvas_w_)) / float(std::max(1, canvas_h_));
   int without = 0;
   use_view(shot_camera_view_ ? 2 : 1);
-  scene_view_->set_items(scene_items(scene, without));
+  {
+    // The people where the shot's point of the action has them (the slider); in the free view the other end of each walk, faint.
+    std::vector<std::array<float, 6>> paths;
+    scene_view_->set_items(scene_items(scene, without, atm::gen::action_time(shot, shot_move_t_), !shot_camera_view_, &paths));
+    scene_view_->set_paths(std::move(paths));
+  }
 
   // In the camera view the picture has the frame's shape, with dark bars round it; the free view fills the panel.
   ImVec2 at = p0, size = avail;
@@ -858,9 +863,8 @@ void App::draw_shot_view() {
         selected_entity_.clear();
         clear_pick();
       }
-    } else if (placements.contains(ev.picked)) {
-      world_select(placements[ev.picked].value("entry", std::string()));
-      selected_placement_ = ev.picked;
+    } else if (placements.contains(ev.picked) || (ev.picked.size() > 2 && ev.picked.ends_with("/~"))) { // a placement, or its walk's other end
+      place_pick(scene, ev.picked);
       shot_camera_picked_ = false;
     } else { // a camera, or the other end of the selected one's move
       const size_t slash = ev.picked.find('/');
@@ -876,15 +880,7 @@ void App::draw_shot_view() {
   if (!ev.scaled.empty() && ev.scaled == selected_placement_)
     cast_set_model({{"scale", std::round(double(ev.new_scale) * 1000.0) / 1000.0}});
   if (!ev.moved.empty() && ev.moved == selected_placement_) {
-    float turn = ev.new_turn;
-    while (turn > 180.0f)
-      turn -= 360.0f;
-    while (turn <= -180.0f)
-      turn += 360.0f;
-    world_scene_update({{"move", json::array({{{"placement", ev.moved},
-                                               {"position", {r3(ev.new_position[0]), r3(ev.new_position[1]), r3(ev.new_position[2])}},
-                                               {"turn", std::round(double(turn) * 10.0) / 10.0}}})}},
-                       "move");
+    place_moved(scene, ev.moved, ev.new_position, ev.new_turn); // its start, or its end when End is chosen
   } else if (!ev.moved.empty() && ev.moved == selected_shot_ && have_camera) {
     // Moved: the target goes with it. Turned: it looks another way around up, as high or low as before, as far.
     const float fx = target[0] - position[0], fy = target[1] - position[1], fz = target[2] - position[2];
@@ -901,7 +897,8 @@ void App::draw_shot_view() {
 
 // A camera that moves: Add a move, or Start / End (which one the fields and the handle edit), No move, the move in words, and a slider
 // and Play that show the move in the camera view.
-void App::draw_shot_move(const json &shot) {
+void App::draw_shot_move(const json &scene, const json &shot) {
+  const bool acts = atm::gen::action_moves(scene, shot);
   if (!atm::gen::camera_moves(shot)) {
     if (soft_button("shot_move_add", "Add a move", ImVec2(0.0f, 28.0f)))
       pending_ = [this, start = atm::gen::camera_at(shot, 0.0)] {
@@ -921,23 +918,27 @@ void App::draw_shot_move(const json &shot) {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Give the camera a place to end: it moves there during the shot");
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
-    return;
+    if (!acts)
+      return;
   }
-  if (soft_button("shot_cam_start", "Start", ImVec2(70.0f, 28.0f), true, !shot_cam_end_)) {
+  const bool cam = atm::gen::camera_moves(shot);
+  if (cam && soft_button("shot_cam_start", "Start", ImVec2(70.0f, 28.0f), true, !shot_cam_end_)) {
     shot_cam_end_ = false;
     shot_move_t_ = 0.0f;
     shot_move_play_from_ = -1.0;
     shot_lens_active_ = shot_cam_active_ = false;
   }
-  ImGui::SameLine(0.0f, 4.0f);
-  if (soft_button("shot_cam_end", "End", ImVec2(70.0f, 28.0f), true, shot_cam_end_)) {
+  if (cam)
+    ImGui::SameLine(0.0f, 4.0f);
+  if (cam && soft_button("shot_cam_end", "End", ImVec2(70.0f, 28.0f), true, shot_cam_end_)) {
     shot_cam_end_ = true;
     shot_move_t_ = 1.0f;
     shot_move_play_from_ = -1.0;
     shot_lens_active_ = shot_cam_active_ = false;
   }
-  ImGui::SameLine(0.0f, 4.0f);
-  if (soft_button("shot_move_remove", "No move", ImVec2(0.0f, 28.0f)))
+  if (cam)
+    ImGui::SameLine(0.0f, 4.0f);
+  if (cam && soft_button("shot_move_remove", "No move", ImVec2(0.0f, 28.0f)))
     pending_ = [this] {
       json done;
       if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"camera_end", nullptr}}, done)) {
@@ -948,9 +949,17 @@ void App::draw_shot_move(const json &shot) {
       }
     };
   ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::camera_move_words(shot, 5.0).c_str());
+  if (cam) {
+    ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::camera_move_words(shot, 5.0).c_str());
+    ui_mark("shot_move_words");
+  }
+  if (acts) { // the people's part of the scene's action in this shot (World: Add where they go)
+    ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::action_words(scene, shot, object_in(doc_, "cast"), 5.0).c_str());
+    ui_mark("shot_action_words");
+    for (const std::string &warn : atm::gen::action_warnings(scene, shot, object_in(doc_, "cast"), 5.0))
+      ImGui::TextColored(hexv(look::accent2), "%s", warn.c_str());
+  }
   ImGui::PopTextWrapPos();
-  ui_mark("shot_move_words");
   if (soft_button("shot_move_play", shot_move_play_from_ >= 0.0 ? "Stop" : "Play", ImVec2(60.0f, 24.0f))) {
     shot_move_play_from_ = shot_move_play_from_ >= 0.0 ? -1.0 : ImGui::GetTime();
     shot_camera_view_ = true;
@@ -964,7 +973,8 @@ void App::draw_shot_move(const json &shot) {
   ui_mark("field:shot_move_t");
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("The camera along its move, in the camera view");
-  ImGui::TextColored(hexv(look::fg3), "Editing the %s of the move", shot_cam_end_ ? "end" : "start");
+  if (cam)
+    ImGui::TextColored(hexv(look::fg3), "Editing the %s of the move", shot_cam_end_ ? "end" : "start");
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
 }
 
@@ -1014,7 +1024,7 @@ void App::draw_shot_properties() {
   ImGui::PushFont(g_fonts.bold, 13.0f);
   ImGui::TextUnformatted("Camera");
   ImGui::PopFont();
-  draw_shot_move(shot);
+  draw_shot_move(scene, shot);
   ImGui::TextColored(hexv(look::fg3), "Lens (focal length on a full-frame camera)");
   if (!shot_lens_active_)
     shot_lens_edit_ = camera.value("lens_mm", 35.0f);
@@ -1070,6 +1080,35 @@ void App::draw_shot_properties() {
     pending_ = [this] { shot_camera_from_view(); };
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Put the camera where the free view (the Free button over the picture) looks from");
+  // The part of the scene's action this shot shows (Step 10), when someone in the scene moves.
+  bool scene_acts = false;
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p)
+    scene_acts = scene_acts || atm::gen::placement_moves(*p);
+  if (scene_acts) {
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::TextColored(hexv(look::fg3), "Shows the scene's action from / to");
+    if (!shot_span_active_) {
+      const auto sp = atm::gen::shot_span(shot);
+      shot_span_edit_[0] = float(sp[0]);
+      shot_span_edit_[1] = float(sp[1]);
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::DragFloat2("##shot_span", shot_span_edit_, 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui_mark("field:shot_span");
+    shot_span_active_ = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      const double from = std::round(std::min(shot_span_edit_[0], 0.99f) * 100.0) / 100.0;
+      const double to = std::max(std::round(shot_span_edit_[1] * 100.0) / 100.0, from + 0.01);
+      pending_ = [this, from, to] {
+        json done;
+        const json span = from <= 0.0 && to >= 1.0 ? json(nullptr) : json::array({from, to});
+        if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"span", span}}, done))
+          refresh();
+      };
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("0 is the start of the scene's action, 1 its end: each shot can show its own part of the walk");
+  }
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   ImGui::TextColored(hexv(look::fg2), "Frame %d x %d (the Sequence)", canvas_w_, canvas_h_);
   ImGui::Dummy(ImVec2(0.0f, 8.0f));

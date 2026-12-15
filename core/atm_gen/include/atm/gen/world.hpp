@@ -8,10 +8,14 @@
 // from above, 0 facing +z, towards a camera at the default place):
 //   "scenes": {"scn_…": {"name": "Harbour at night",
 //                        "set"?: "chr_…": the location entry of the cast it happens in,
-//                        "placements": {"plc_…": {"entry": "chr_…", "position": [x, y, z], "turn": degrees}},
+//                        "placements": {"plc_…": {"entry": "chr_…", "position": [x, y, z], "turn": degrees, "pose"?: a pose,
+//                                                 "end"?: {"position"?, "turn"?, "pose"?}: where it is when the scene's action
+//                                                 ends (Step 10; what it leaves out stays as at the start)}},
 //                        "shots": {"sht_…": {"name": "Wide",
 //                                            "camera": {"position": [x, y, z], "target": [x, y, z], "lens_mm": 35},
-//                                            "camera_end"?: the same: where a camera that moves in the shot ends (Step 9)}},
+//                                            "camera_end"?: the same: where a camera that moves in the shot ends (Step 9),
+//                                            "span"?: [from, to]: the part of the scene's action the shot shows (0 to 1,
+//                                                     from < to; [0, 1] when left out)}},
 //                        "shot_order": ["sht_…", …]}},
 //   "scene_order": ["scn_…", …]
 //   One entry may stand in a scene more than once (two chairs of one prop); each placement has its own ID.
@@ -65,6 +69,29 @@ bool camera_arcs(const json &shot);
 // "slowly" when it covers under 0.6 m (or 12 degrees) a second over `seconds`. Empty when the camera does not move.
 std::string camera_move_words(const json &shot, double seconds);
 
+// The scene's action (Step 10): every placement with an `end` goes from its start to its end over 0..1, together. A person walks
+// there on the ground (facing the way they walk, in the walking pose), then turns, then takes the end's pose; each part takes a
+// share of the time (the walk its length at 1.2 m/s, a turn 0.6, a pose 1.0). An end with no turn faces the way the walk went.
+// A shot shows the part `shot_span` of it.
+// Where a placement is at `t`: {"position", "turn", "pose"}.
+json placement_at(const json &placement, double t);
+bool placement_moves(const json &placement);
+// The shot's span, [0, 1] when it has none; and the action time at `t` of the shot (0 its start, 1 its end).
+std::array<double, 2> shot_span(const json &shot);
+double action_time(const json &shot, double t);
+// Something in the scene moves during the shot's span; the shot moves when its camera or the action does.
+bool action_moves(const json &scene, const json &shot);
+bool shot_moves(const json &scene, const json &shot);
+// The action during the shot, in words for a prompt, one sentence a person: "Mara walks to the bench and sits down on it."
+// Walks slowly / walks / hurries / runs from the speed (under 0.8, 1.8, 3 m/s) over `seconds`; to a placed thing when the walk
+// ends within 1 m of it, else by the shot's start camera (towards the camera, away from it, across the frame from left to right);
+// a turn over 45 degrees (turns left / right / round); the pose change (sits down, stands up, crosses the arms, ...).
+std::string action_words(const json &scene, const json &shot, const json &cast, double seconds);
+// What will look rushed in the shot, in words for the user: a walk over 3 m/s, a pose change in under a second.
+std::vector<std::string> action_warnings(const json &scene, const json &shot, const json &cast, double seconds);
+// The spans that split the action over the shots of a scene in order: equal parts, {shot ID: [from, to]}.
+json split_action(const json &scene);
+
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);
 
@@ -73,7 +100,8 @@ std::vector<std::string> shots_in_order(const json &scene);
 //   "line": with two or more people placed, the two cameras on the two sides of the line through the first two of them (they
 //           swap sides on screen);
 //   "jump": the two cameras almost the same (under 0.5 m apart, lenses within 1.3 times, looking within 15 degrees);
-//   "missing": a person in the frame of the shot before, not in this one, and back in the shot after it.
+//   "missing": a person in the frame of the shot before, not in this one, and back in the shot after it;
+//   "repeat": both show a part of the scene's action where someone moves, the same part (their spans overlap): the walk twice.
 // Words for the user and the agent; nothing is refused.
 json scene_cuts(const json &scene, const json &cast, double aspect);
 

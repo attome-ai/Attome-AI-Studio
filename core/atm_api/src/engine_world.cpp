@@ -37,7 +37,7 @@ tl::unexpected<Error> no_scene(const std::string &who) {
 
 // A shot as the Tools give it: its name, camera, prompt (what happens in it), its sound, its first frame, the clip made from it
 // and the clip of its made sound.
-json listed_shot(const std::string &id, const json &shot) {
+json listed_shot(const std::string &id, const json &shot, const json &scene, const json &cast) {
   json out = {{"id", id}, {"name", shot.value("name", std::string())}, {"camera", shot.value("camera", json::object())},
               {"prompt", shot.value("prompt", std::string())}, {"sound", shot.value("sound", json("none")).is_string() ? shot.value("sound", std::string("none")) : "none"}};
   for (const char *key : {"clip", "sound_clip"})
@@ -48,7 +48,39 @@ json listed_shot(const std::string &id, const json &shot) {
       out[key] = shot[key];
   if (gen::camera_moves(shot))
     out["move"] = gen::camera_move_words(shot, 5.0);
+  if (shot.value("span", json()).is_array())
+    out["span"] = shot["span"];
+  if (const std::string action = gen::action_words(scene, shot, cast, 5.0); !action.empty())
+    out["action"] = action; // the scene's action in its span, as words at 5 s
   return out;
+}
+
+// Where a placement ends (Step 10), laid over the end it has (or over its start): {position?, turn?, pose?}.
+Result<json> placement_end(json base, const json &given) {
+  if (!given.is_object())
+    return bad_param("end", "must be {position?, turn?, pose?}, or null when it does not move");
+  if (given.contains("position")) {
+    if (!is_point(given["position"]))
+      return bad_param("position", "must be three numbers, x, y and z in metres");
+    base["position"] = given["position"];
+  }
+  if (given.contains("turn")) {
+    if (!is_degrees(given["turn"]))
+      return bad_param("turn", "must be a number of degrees");
+    base["turn"] = given["turn"];
+  }
+  if (given.contains("pose")) {
+    if (!given["pose"].is_string() || !gen::known_pose(given["pose"].get<std::string>()))
+      return bad_param("pose", "must be standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down");
+    base["pose"] = given["pose"];
+  }
+  return base;
+}
+
+// The part of the action a shot shows: [from, to], 0 to 1, from before to.
+bool span_ok(const json &v) {
+  return v.is_array() && v.size() == 2 && v[0].is_number() && v[1].is_number() && v[0].get<double>() >= 0.0 && v[1].get<double>() <= 1.0 &&
+         v[0].get<double>() < v[1].get<double>();
 }
 
 bool shot_sound_ok(const json &v) { return v.is_string() && (v == "none" || v == "model" || v == "made"); }
@@ -71,13 +103,15 @@ json listed_scene(const std::string &id, const json &scene, const json &cast) {
                           {"position", p->value("position", json::array({0.0, 0.0, 0.0}))},
                           {"turn", p->value("turn", 0.0)},
                           {"pose", p->value("pose", std::string("standing"))}});
+    if (p->value("end", json()).is_object())
+      placements.back()["end"] = (*p)["end"];
   }
   json shots = json::array();
   const json &all = object_at(scene, "shots");
   for (const json &sid : scene.value("shot_order", json::array()))
     if (sid.is_string() && all.contains(sid.get<std::string>())) {
       const json &shot = all[sid.get<std::string>()];
-      shots.push_back(listed_shot(sid.get<std::string>(), shot));
+      shots.push_back(listed_shot(sid.get<std::string>(), shot, scene, cast));
     }
   return {{"id", id}, {"name", scene.value("name", std::string())}, {"set", std::move(set)}, {"placements", std::move(placements)}, {"shots", std::move(shots)}};
 }
@@ -127,6 +161,10 @@ Result<json> placement_of(const json &cast, const json &given, double slot) {
         return bad_pose();
       if (given["pose"] != "standing")
         p["pose"] = given["pose"];
+    }
+    if (given.contains("end") && !given["end"].is_null()) {
+      ATM_TRY(json end, placement_end(json::object(), given["end"]));
+      p["end"] = std::move(end);
     }
   }
   return p;
@@ -287,7 +325,7 @@ Result<json> Engine::Impl::scene_update(const json &params) {
   }
   if (params.contains("move")) {
     if (!params["move"].is_array())
-      return bad_param("move", "must be a list of {placement, position?, turn?}");
+      return bad_param("move", "must be a list of {placement, position?, turn?, pose?, end?}");
     for (const json &m : params["move"]) {
       const std::string pid = m.is_object() ? m.value("placement", std::string()) : std::string();
       if (!placements.contains(pid))
@@ -307,6 +345,15 @@ Result<json> Engine::Impl::scene_update(const json &params) {
         if (!pose_ok(m["pose"]))
           return bad_pose();
         ops.push_back(set_field(pid, p, "pose", m["pose"]));
+      }
+      if (m.contains("end")) { // where it ends: laid over the end it has; null: it does not move
+        if (m["end"].is_null()) {
+          if (p.contains("end"))
+            ops.push_back({{"op", "remove"}, {"path", pid + "/end"}});
+        } else {
+          ATM_TRY(json end, placement_end(p.value("end", json()).is_object() ? p["end"] : json::object(), m["end"]));
+          ops.push_back(set_field(pid, p, "end", std::move(end)));
+        }
       }
     }
   }
@@ -377,7 +424,7 @@ Result<json> Engine::Impl::shot_get(const json &params) {
   ATM_TRY(gen::ShotRef ref, shot_ref(pr->doc.root(), params));
   const json &scene = object_at(pr->doc.root(), "scenes")[ref.scene];
   const json &shot = object_at(scene, "shots")[ref.shot];
-  json out = listed_shot(ref.shot, shot);
+  json out = listed_shot(ref.shot, shot, scene, object_at(pr->doc.root(), "cast"));
   out["scene"] = ref.scene;
   out["scene_name"] = scene.value("name", std::string());
   return out;
@@ -411,6 +458,11 @@ Result<json> Engine::Impl::shot_create(const json &params) {
     ATM_TRY(json end, camera_of(camera, params["camera_end"]));
     value["camera_end"] = std::move(end);
   }
+  if (params.contains("span") && !params["span"].is_null()) {
+    if (!span_ok(params["span"]))
+      return bad_param("span", "must be [from, to], 0 to 1, from before to: the part of the scene's action the shot shows");
+    value["span"] = params["span"];
+  }
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
       return bad_param("prompt", "must be a text: what happens in the shot");
@@ -425,7 +477,8 @@ Result<json> Engine::Impl::shot_create(const json &params) {
                                        {"patch", {{"ops", json::array({{{"op", "add"}, {"path", sid + "/shots/$new:h"},
                                                                         {"value", value}}})},
                                                   {"label", "Add the shot " + name}}}}));
-  json out = listed_shot(applied["id_map"].value("$new:h", std::string()), value);
+  json out = listed_shot(applied["id_map"].value("$new:h", std::string()), value, object_at(object_at(pr->doc.root(), "scenes"), sid.c_str()),
+                         object_at(pr->doc.root(), "cast"));
   out["scene"] = sid;
   out["revision"] = applied["revision"];
   return out;
@@ -469,6 +522,15 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       ops.push_back(set_field(ref.shot, shot, "camera_end", std::move(end)));
     }
   }
+  if (params.contains("span")) { // the part of the scene's action the shot shows; null: all of it
+    if (params["span"].is_null()) {
+      if (shot.contains("span"))
+        ops.push_back({{"op", "remove"}, {"path", ref.shot + "/span"}});
+    } else if (!span_ok(params["span"]))
+      return bad_param("span", "must be [from, to], 0 to 1, from before to: the part of the scene's action the shot shows");
+    else
+      ops.push_back(set_field(ref.shot, shot, "span", params["span"]));
+  }
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
       return bad_param("prompt", "must be a text: what happens in the shot");
@@ -484,11 +546,11 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       ops.push_back(clip_gain_op(clip, *c->node, params["sound"] == "model" ? 0.0 : -96.0));
   }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, camera, camera_end, prompt or sound.");
+    return world_error("Nothing to change.", "Give name, camera, camera_end, span, prompt or sound.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];
-  json out = listed_shot(ref.shot, now);
+  json out = listed_shot(ref.shot, now, object_at(pr->doc.root(), "scenes")[ref.scene], object_at(pr->doc.root(), "cast"));
   out["scene"] = ref.scene;
   out["revision"] = applied["revision"];
   return out;

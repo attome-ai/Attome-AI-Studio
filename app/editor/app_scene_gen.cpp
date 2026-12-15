@@ -37,10 +37,19 @@ void App::draw_scene_generate(const std::string &scene_id, const std::string &ma
     ImGui::SetTooltip(busy ? "Another scene is being made" : "Make every shot of the scene in its order, one after another in the timeline");
 }
 
-void App::scene_generate_check(const std::string &scene_id) {
+void App::scene_generate_check(const std::string &scene_id, bool split) {
   json checked;
-  if (!rpc("scene.generate", {{"project", project_path_}, {"scene", scene_id}, {"check_only", true}}, checked))
+  if (!rpc("scene.generate", {{"project", project_path_}, {"scene", scene_id}, {"check_only", true}, {"split_action", split}}, checked))
     return;
+  // Two shots that repeat the walk: the split is offered, on to start with (the cuts are checked again with it).
+  if (!split && scene_gen_ask_ != scene_id)
+    for (const json &c : checked.value("cuts", json::array()))
+      if (c.value("kind", std::string()) == "repeat") {
+        scene_gen_split_ = true;
+        return scene_generate_check(scene_id, true);
+      }
+  if (scene_gen_ask_ != scene_id && !split)
+    scene_gen_split_ = false;
   scene_gen_check_ = std::move(checked);
   scene_gen_ask_ = scene_id;
 }
@@ -48,6 +57,8 @@ void App::scene_generate_check(const std::string &scene_id) {
 void App::scene_generate_start() {
   const std::string scene_id = std::exchange(scene_gen_ask_, std::string());
   json params = {{"project", project_path_}, {"scene", scene_id}};
+  if (scene_gen_split_)
+    params["split_action"] = true;
   if (!shot_model_.empty())
     params["model"] = shot_model_;
   json started;
@@ -131,7 +142,22 @@ void App::draw_scene_generate_ask() {
       ui_mark("scene_generate:cut_" + c.value("kind", std::string()));
     }
   }
+  for (const json &w : scene_gen_check_.value("warnings", json::array()))
+    ImGui::TextColored(hexv(look::accent2), "- %s", w.get<std::string>().c_str());
   ImGui::PopTextWrapPos();
+  // Someone moves in the scene and the shots repeat it, or it is split already: each shot its part of the action, in order.
+  bool offer = scene_gen_split_;
+  for (const json &c : cuts)
+    offer = offer || c.value("kind", std::string()) == "repeat";
+  if (offer) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    bool split = scene_gen_split_;
+    if (ImGui::Checkbox("Split the action over the shots (each shows its part, in order)", &split)) {
+      scene_gen_split_ = split;
+      pending_ = [this, id = scene_gen_ask_, split] { scene_generate_check(id, split); };
+    }
+    ui_mark("scene_generate:split");
+  }
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   bool close = false;
   if (soft_button("scene_generate_go", "Generate", ImVec2(110.0f, 30.0f), !shots.empty(), true)) {

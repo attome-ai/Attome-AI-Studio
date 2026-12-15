@@ -30,6 +30,7 @@ struct SceneItem {
   float position[3] = {0.0f, 0.0f, 0.0f};
   float turn = 0.0f;     // degrees around up; 0 faces +z
   bool pickable = true;  // the set is drawn but not picked
+  bool ghost = false;    // drawn faint: the other end of a person's walk (Step 10)
 };
 
 enum class Handle { Move, Turn, Scale };
@@ -85,6 +86,8 @@ public:
   bool movable() const { return movable_; }
   // The shots' cameras to draw (none in a camera view: it looks through one).
   void set_cameras(std::vector<CameraMark> cameras);
+  // Lines on the ground to draw (a person's walk from start to end): each from x0, y0, z0 to x1, y1, z1.
+  void set_paths(std::vector<std::array<float, 6>> paths) { paths_ = std::move(paths); }
   // The viewport's own camera, to keep one per workspace and to look through a shot's camera.
   Orbit orbit() const;
   void set_orbit(const Orbit &o);
@@ -134,6 +137,7 @@ private:
   float target_[3] = {0.0f, 0.8f, 0.0f};
   float yaw_ = 0.5f, pitch_ = 0.3f, distance_ = 6.0f, fov_ = 0.8f;
   std::vector<CameraMark> cameras_;
+  std::vector<std::array<float, 6>> paths_;
 
   // The picture: redrawn only when something it shows changed.
   SDL_Texture *texture_ = nullptr;

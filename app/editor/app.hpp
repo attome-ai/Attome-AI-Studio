@@ -727,7 +727,17 @@ private:
   ImVec2 viewport_at_{}, viewport_size_{}; // where the viewport was drawn last
   bool world_needs_frame_ = false;          // another scene was opened: the World viewport frames it when next drawn
   // What the viewport shows of a scene: its set (not picked) and its placements; `without` counts those with no model.
-  std::vector<SceneItem> scene_items(const json &scene, int &without) const;
+  // The scene's items at `t` of its action (Step 10); with `ghosts`, the other end of each walk drawn faint (picked as "<plc>/~")
+  // and, in `paths`, a line on the ground from start to end.
+  std::vector<SceneItem> scene_items(const json &scene, int &without, double t = 0.0, bool ghosts = false,
+                                     std::vector<std::array<float, 6>> *paths = nullptr) const;
+  // A click on a placement or on the faint other end of its walk ("<plc>/~": that end becomes the one edited).
+  void place_pick(const json &scene, const std::string &picked);
+  // The handle moved a placement: its start, or its end when End is chosen.
+  void place_moved(const json &scene, const std::string &pid, const float position[3], float turn);
+  bool place_end_ = false;                // the placement form, the handle: the end of the walk (Step 10)
+  float world_action_t_ = 0.0f;           // World: the point of the scene's action shown
+  double world_play_from_ = -1.0;         // its Play: when it started; -1 when not playing
   // The model an entry is drawn by, into `item` (path, scale, up): its own, or a person's stand-in figure in `pose`
   // (written into the project's .attome/stand_ins the first time). False when it has none.
   bool entry_model(const json &entry, const std::string &pose, SceneItem &item) const;
@@ -759,11 +769,12 @@ private:
   // "Generate the scene" (Step 8c, app_scene_gen.cpp): scene.generate as one job, asked about first.
   void draw_scene_generate(const std::string &scene_id, const std::string &mark);
   void draw_scene_generate_ask();
-  void scene_generate_check(const std::string &scene_id);
+  void scene_generate_check(const std::string &scene_id, bool split = false);
   void scene_generate_start();
   void poll_scene_job(double now);
   std::string scene_gen_ask_;                 // the scene whose question is open
   json scene_gen_check_ = json::object();     // scene.generate check_only: its shots and cuts
+  bool scene_gen_split_ = false;              // Generate the scene: split the action over the shots (Step 10)
   std::string scene_job_, scene_job_scene_;   // the scene being made, and its job
   json scene_job_state_ = json::object();
   double next_scene_job_poll_ = 0.0;
@@ -795,11 +806,12 @@ private:
   bool shot_lens_active_ = false, shot_cam_active_ = false, shot_name_active_ = false;
   // A camera that moves in its shot (Step 9d): which end the fields, the view and the handle edit; the point of the move the camera
   // view shows (0 the start, 1 the end; the slider and Play move it).
-  bool shot_cam_end_ = false;
+  bool shot_cam_end_ = false, shot_span_active_ = false;
+  float shot_span_edit_[2] = {0.0f, 1.0f};
   float shot_move_t_ = 0.0f;
   double shot_move_play_from_ = -1.0; // Play: when it started; -1 when it is not playing
   json shot_camera_edited(const json &shot) const;
-  void draw_shot_move(const json &shot);
+  void draw_shot_move(const json &scene, const json &shot);
   char shot_name_buf_[128] = {};
   // A row of small pictures with a cross on the one under the pointer, then the button that adds one. `remove` gets the key of the one whose cross was clicked.
   struct PicTile {

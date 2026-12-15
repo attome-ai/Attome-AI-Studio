@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <map>
 
 namespace atm::gen {
@@ -82,7 +83,7 @@ ShotRef find_shot(const json &scenes, std::string_view id_or_name, std::string_v
 
 std::string shot_layout(const json &scene, const json &shot, const json &cast) {
   json what = {shot.value("camera", json::object()), shot.value("prompt", std::string()), scene.value("set", json()),
-               shot.value("camera_end", json()),
+               shot.value("camera_end", json()), shot.value("span", json()),
                scene.value("placements", json::object())};
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const json &entry = object_at(cast, p->value("entry", std::string()).c_str());
@@ -192,6 +193,13 @@ json scene_cuts(const json &scene, const json &cast, double aspect) {
     const double cosine = dot(unit(minus(a.target, a.at)), unit(minus(b.target, b.at)));
     if (std::sqrt(dot(gap, gap)) < 0.5 && std::max(a.lens, b.lens) / std::max(1.0, std::min(a.lens, b.lens)) < 1.3 && cosine > std::cos(15.0 * 3.14159265358979 / 180.0))
       add(i, "jump", cut + "the two cameras are almost the same, so the cut will look like a jump. Move the camera or change the lens.");
+    if (const json &sa = shots[order[i - 1]], &sb = shots[order[i]]; action_moves(scene, sa) && action_moves(scene, sb)) {
+      const auto [a0, a1] = shot_span(sa);
+      const auto [b0, b1] = shot_span(sb);
+      if (std::min(a1, b1) - std::max(a0, b0) > 1e-6)
+        add(i, "repeat", cut + "both show the same part of the scene's action, so it happens twice. Split the action over the shots "
+                               "(Generate the scene offers it; scene.generate split_action), or give each shot its part with span.");
+    }
     if (i + 1 < cams.size())
       for (const auto &[name, at] : people)
         if (sees(a, at, aspect) && !sees(b, at, aspect) && sees(cams[i + 1], at, aspect))
@@ -320,6 +328,297 @@ std::string camera_move_words(const json &shot, double seconds) {
   return text + ".";
 }
 
+// ---- the scene's action (Step 10) --------------------------------------------------------------------------------------------------------
+
+namespace {
+
+double wrap180(double d) {
+  while (d > 180.0)
+    d -= 360.0;
+  while (d <= -180.0)
+    d += 360.0;
+  return d;
+}
+
+struct State {
+  V3 at;
+  double turn = 0.0;
+  std::string pose = "standing";
+};
+
+// A placement's action: its start and end, and when (in the action's 0..1) its walk ends and its turn ends; the pose changes after.
+struct Action {
+  State start, end;
+  bool walks = false, turns = false, poses = false;
+  double walk_to = 1.0, turn_to = 1.0, heading = 0.0;
+};
+
+Action action_of(const json &p) {
+  Action a;
+  a.start.at = point_of(p.value("position", json::array({0, 0, 0})));
+  a.start.turn = p.value("turn", 0.0);
+  a.start.pose = p.value("pose", std::string("standing"));
+  a.end = a.start;
+  const json e = p.value("end", json());
+  if (!e.is_object())
+    return a;
+  if (is_point(e.value("position", json())))
+    a.end.at = point_of(e["position"]);
+  if (e.value("turn", json()).is_number())
+    a.end.turn = e["turn"].get<double>();
+  if (e.value("pose", json()).is_string())
+    a.end.pose = e["pose"].get<std::string>();
+  const V3 step = minus(a.end.at, a.start.at);
+  const double metres = std::sqrt(dot(step, step));
+  a.walks = ground_length(step) > 0.3;
+  a.heading = std::atan2(step.x, step.z) * 180.0 / kPi;
+  if (a.walks && !e.value("turn", json()).is_number())
+    a.end.turn = a.heading; // no turn given: she ends facing the way she walked
+  a.turns = std::abs(wrap180(a.end.turn - (a.walks ? a.heading : a.start.turn))) > 5.0;
+  a.poses = a.end.pose != a.start.pose;
+  const double walk = metres > 0.01 ? std::max(0.5, metres / 1.2) : 0.0, turn = a.turns ? 0.6 : 0.0, pose = a.poses ? 1.0 : 0.0;
+  const double total = walk + turn + pose;
+  if (total > 0.0) {
+    a.walk_to = walk / total;
+    a.turn_to = (walk + turn) / total;
+  }
+  return a;
+}
+
+State state_at(const Action &a, double t) {
+  t = std::clamp(t, 0.0, 1.0);
+  if (t <= 0.0)
+    return a.start;
+  if (t >= 1.0)
+    return a.end;
+  State s;
+  s.at = a.walk_to > 0.0 && t < a.walk_to ? lerp(a.start.at, a.end.at, t / a.walk_to) : a.end.at;
+  const double after_walk = a.walks ? a.heading : a.start.turn;
+  if (t < a.walk_to)
+    s.turn = after_walk;
+  else if (t < a.turn_to)
+    s.turn = after_walk + wrap180(a.end.turn - after_walk) * (t - a.walk_to) / (a.turn_to - a.walk_to);
+  else
+    s.turn = a.end.turn;
+  if (t < a.walk_to && a.walks)
+    s.pose = "walking";
+  else if (a.poses && t >= a.turn_to + (1.0 - a.turn_to) * 0.5)
+    s.pose = a.end.pose;
+  else
+    s.pose = a.walks ? "standing" : a.start.pose; // after a walk, standing until the end's pose
+  return s;
+}
+
+// "the bench" for a plain name; a name of its own ("Grandpa's Chair") as it is written.
+std::string the_name(const std::string &name) {
+  if (name.empty())
+    return name;
+  const bool plain = std::none_of(name.begin() + 1, name.end(), [](char c) { return std::isupper(static_cast<unsigned char>(c)) || c == '\''; });
+  if (!plain)
+    return name;
+  std::string s = name;
+  s[0] = char(std::tolower(static_cast<unsigned char>(s[0])));
+  return "the " + s;
+}
+
+double overlap(double a0, double a1, double b0, double b1) { return std::max(0.0, std::min(a1, b1) - std::max(a0, b0)); }
+
+// The nearest placed thing (not a person) within a metre of `at` on the ground, by its cast name; empty when none.
+std::string thing_near(const json &scene, const json &cast, V3 at) {
+  std::string best;
+  double nearest = 1.0;
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
+    if (entry.empty() || entry.value("kind", std::string("character")) == "character" || entry.value("kind", std::string()) == "location")
+      continue;
+    const V3 there = point_of(p->value("position", json::array({0, 0, 0})));
+    const double d = ground_length(minus(there, at));
+    if (d < nearest) {
+      nearest = d;
+      best = text_at(entry, "name");
+    }
+  }
+  return best;
+}
+
+std::string pose_change_words(const std::string &from, const std::string &to) {
+  if (to == "sitting")
+    return "sits down";
+  if (to == "standing" || to == "walking")
+    return from == "sitting" ? "stands up" : "";
+  if (to == "arms_crossed")
+    return "crosses the arms";
+  if (to == "hand_raised")
+    return "raises the right hand high";
+  if (to == "hand_to_face")
+    return "holds a hand to the face";
+  if (to == "looking_down")
+    return "looks down";
+  return "";
+}
+
+std::string joined(const std::vector<std::string> &parts) {
+  std::string text;
+  for (size_t i = 0; i < parts.size(); ++i)
+    text += (i == 0 ? "" : i + 1 == parts.size() ? " and " : ", ") + parts[i];
+  return text;
+}
+
+// One person's part of the action in a shot: the words, and how fast the walk and the pose change are.
+struct PersonPart {
+  std::string name, words;
+  double walk_metres = 0.0, walk_seconds = 0.0, pose_seconds = -1.0;
+  std::string pose_change;
+};
+
+std::vector<PersonPart> person_parts(const json &scene, const json &shot, const json &cast, double seconds) {
+  std::vector<PersonPart> out;
+  const auto [a, b] = shot_span(shot);
+  seconds = std::max(0.5, seconds);
+  const double per = seconds / std::max(1e-6, b - a); // seconds of the shot per unit of the action
+  const json camera = camera_at(shot, 0.0);
+  const V3 ps = point_of(camera["position"]), ts = point_of(camera["target"]);
+  const V3 forward = unit(V3{ts.x - ps.x, 0.0, ts.z - ps.z}), right = unit(cross(forward, V3{0, 1, 0}));
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
+    if (entry.empty() || entry.value("kind", std::string("character")) != "character" || !p->value("end", json()).is_object())
+      continue;
+    const Action act = action_of(*p);
+    PersonPart part;
+    part.name = text_at(entry, "name");
+    std::vector<std::string> parts;
+    std::string destination;
+    // The walk, the part of it in the shot.
+    const double walking = act.walks ? overlap(0.0, act.walk_to, a, b) : 0.0;
+    if (walking > 1e-6) {
+      const State s0 = state_at(act, std::max(a, 0.0)), s1 = state_at(act, std::min(b, act.walk_to));
+      const V3 step = minus(s1.at, s0.at);
+      part.walk_metres = ground_length(step);
+      part.walk_seconds = walking * per;
+      const double speed = part.walk_metres / std::max(0.2, part.walk_seconds);
+      std::string verb = speed < 0.8 ? "walks slowly" : speed < 1.8 ? "walks" : speed < 3.0 ? "hurries" : "runs";
+      destination = thing_near(scene, cast, act.end.at);
+      if (!destination.empty())
+        verb += (b >= act.walk_to - 1e-9 ? " to " : " towards ") + the_name(destination);
+      else {
+        const double ahead = dot(step, forward), side = dot(step, right);
+        if (std::abs(ahead) >= std::abs(side))
+          verb += ahead < 0.0 ? " towards the camera" : " away from the camera";
+        else
+          verb += side > 0.0 ? " across the frame from left to right" : " across the frame from right to left";
+      }
+      parts.push_back(verb);
+    }
+    // The turn after the walk.
+    if (act.turns && overlap(act.walk_to, act.turn_to, a, b) > 1e-6) {
+      const double t0 = std::max(a, act.walk_to), t1 = std::min(b, act.turn_to);
+      const double delta = wrap180(state_at(act, t1).turn - (t0 <= act.walk_to ? (act.walks ? act.heading : act.start.turn) : state_at(act, t0).turn));
+      if (std::abs(delta) > 135.0)
+        parts.push_back("turns round");
+      else if (std::abs(delta) > 45.0)
+        parts.push_back(delta > 0.0 ? "turns left" : "turns right");
+    }
+    // The pose change, at the middle of its part.
+    const double change = act.turn_to + (1.0 - act.turn_to) * 0.5;
+    if (act.poses && a < change && b >= change) {
+      std::string words = pose_change_words(act.walks ? "standing" : act.start.pose, act.end.pose);
+      if (!words.empty()) {
+        if (act.end.pose == "sitting") {
+          const std::string seat = thing_near(scene, cast, act.end.at);
+          if (!seat.empty())
+            words += seat == destination ? " on it" : " on " + the_name(seat);
+        }
+        parts.push_back(words);
+        part.pose_change = words;
+        part.pose_seconds = overlap(act.turn_to, 1.0, a, b) * per;
+      }
+    }
+    if (parts.empty())
+      continue;
+    part.words = part.name + " " + joined(parts) + ".";
+    out.push_back(std::move(part));
+  }
+  return out;
+}
+
+} // namespace
+
+json placement_at(const json &placement, double t) {
+  const State s = state_at(action_of(placement), t);
+  return {{"position", point_json(s.at)}, {"turn", std::round(s.turn * 10.0) / 10.0}, {"pose", s.pose}};
+}
+
+bool placement_moves(const json &placement) { return placement.is_object() && placement.value("end", json()).is_object(); }
+
+std::array<double, 2> shot_span(const json &shot) {
+  const json span = shot.is_object() ? shot.value("span", json()) : json();
+  if (span.is_array() && span.size() == 2 && span[0].is_number() && span[1].is_number()) {
+    const double a = span[0].get<double>(), b = span[1].get<double>();
+    if (a >= 0.0 && b <= 1.0 && a < b)
+      return {a, b};
+  }
+  return {0.0, 1.0};
+}
+
+double action_time(const json &shot, double t) {
+  const auto [a, b] = shot_span(shot);
+  return a + (b - a) * std::clamp(t, 0.0, 1.0);
+}
+
+bool action_moves(const json &scene, const json &shot) {
+  const auto [a, b] = shot_span(shot);
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (!placement_moves(*p))
+      continue;
+    const Action act = action_of(*p);
+    const State s0 = state_at(act, a), s1 = state_at(act, b);
+    if (std::sqrt(dot(minus(s1.at, s0.at), minus(s1.at, s0.at))) > 0.01 || std::abs(wrap180(s1.turn - s0.turn)) > 1.0 || s0.pose != s1.pose)
+      return true;
+    // A walk there and back inside the span, or a pose that changes and changes back: none here (one end each).
+  }
+  return false;
+}
+
+bool shot_moves(const json &scene, const json &shot) { return camera_moves(shot) || action_moves(scene, shot); }
+
+std::string action_words(const json &scene, const json &shot, const json &cast, double seconds) {
+  std::string text;
+  for (const PersonPart &part : person_parts(scene, shot, cast, seconds))
+    text += (text.empty() ? "" : " ") + part.words;
+  return text;
+}
+
+std::vector<std::string> action_warnings(const json &scene, const json &shot, const json &cast, double seconds) {
+  std::vector<std::string> out;
+  const auto number = [](double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f", v);
+    return std::string(buf);
+  };
+  for (const PersonPart &part : person_parts(scene, shot, cast, seconds)) {
+    if (part.walk_seconds > 0.0 && part.walk_metres / part.walk_seconds > 3.0)
+      out.push_back(part.name + " goes " + number(part.walk_metres) + " m in " + number(part.walk_seconds) +
+                    " s of the shot: this will look rushed. Give the shot more seconds, a shorter walk, or a smaller part of the action.");
+    if (part.pose_seconds >= 0.0 && part.pose_seconds < 1.0)
+      out.push_back(part.name + " " + part.pose_change + " in " + number(part.pose_seconds) +
+                    " s: this will look rushed. Give the shot more seconds, or more of the action after the walk.");
+  }
+  return out;
+}
+
+json split_action(const json &scene) {
+  json out = json::object();
+  const std::vector<std::string> order = shots_in_order(scene);
+  for (size_t i = 0; i < order.size(); ++i) {
+    const auto r = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+    out[order[i]] = json::array({r(double(i) / double(order.size())), r(double(i + 1) / double(order.size()))});
+  }
+  return out;
+}
+
 void check_world(const json &scenes, const json &cast, std::vector<Problem> &out) {
   if (!scenes.is_object())
     return;
@@ -369,6 +668,19 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
       if (const auto pose = p->find("pose"); pose != p->end() && (!pose->is_string() || !known_pose(pose->get<std::string>())))
         add(pid + "/pose", pid, "The pose of " + pid + " is not one of the poses.",
             "Use standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down.");
+      if (const auto end = p->find("end"); end != p->end() && !end->is_null()) {
+        if (!end->is_object())
+          add(pid + "/end", pid, "Where " + pid + " ends must be {position?, turn?, pose?}.", "Write {\"position\": [1, 0, 2]}; null when it does not move.");
+        else {
+          if (const auto pos = end->find("position"); pos != end->end() && !is_point(*pos))
+            add(pid + "/end/position", pid, "The end position of " + pid + " must be three numbers, x, y and z in metres.", "Write [1, 0, 2].");
+          if (const auto turn = end->find("turn"); turn != end->end() && (!turn->is_number() || !std::isfinite(turn->get<double>())))
+            add(pid + "/end/turn", pid, "The end turn of " + pid + " must be a number of degrees.", "0 faces +z; 90 faces +x.");
+          if (const auto pose = end->find("pose"); pose != end->end() && (!pose->is_string() || !known_pose(pose->get<std::string>())))
+            add(pid + "/end/pose", pid, "The end pose of " + pid + " is not one of the poses.",
+                "Use standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down.");
+        }
+      }
     }
     std::map<std::string, std::string> shot_names;
     for (auto h = object_at(*s, "shots").begin(); h != object_at(*s, "shots").end(); ++h) {
@@ -394,6 +706,13 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
         add(hid + "/sound_clip", hid, "The sound clip of the shot \"" + shot + "\" must be a clip's ID.", "shot.sound sets it.");
       if (const auto frame = h->find("frame"); frame != h->end() && (!frame->is_object() || !frame->value("path", json()).is_string()))
         add(hid + "/frame", hid, "The first frame of the shot \"" + shot + "\" must be {path, seed, layout}.", "shot.frame sets it; take it away to make a new one.");
+      if (const auto span = h->find("span"); span != h->end() && !span->is_null()) {
+        const bool ok = span->is_array() && span->size() == 2 && (*span)[0].is_number() && (*span)[1].is_number() && (*span)[0].get<double>() >= 0.0 &&
+                        (*span)[1].get<double>() <= 1.0 && (*span)[0].get<double>() < (*span)[1].get<double>();
+        if (!ok)
+          add(hid + "/span", hid, "The part of the action the shot \"" + shot + "\" shows must be [from, to], 0 to 1, from before to.",
+              "Write [0, 0.5] for the first half of the scene's action; null for all of it.");
+      }
       const auto cam = h->find("camera");
       if (cam == h->end() || !cam->is_object()) {
         add(hid + "/camera", hid, "The shot \"" + shot + "\" has no camera.", "Write {\"position\": [0, 1.6, 6], \"target\": [0, 1.2, 0], \"lens_mm\": 35}.");

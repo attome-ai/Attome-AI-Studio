@@ -20,7 +20,7 @@ using atm::gpu::Vec3;
 namespace {
 
 constexpr float kGap = 0.4f;           // metres between the entries in the lineup
-constexpr uint64_t kGridMesh = 1, kBoxMesh = 2, kCameraMesh = 16; // 16 + n: the n-th camera's frustum (model keys are above 255)
+constexpr uint64_t kGridMesh = 1, kBoxMesh = 2, kPathMesh = 3, kCameraMesh = 16; // 16 + n: the n-th camera's frustum (model keys are above 255)
 constexpr float kPi = 3.14159265f;
 
 // The ground and the picked-out colour, as the picture shows them (the targets hold display values, not linear light).
@@ -90,7 +90,7 @@ struct SceneView::Placed {
   std::array<Vec3, 2> file_box; // as the file has it
   bool up_z = false;
   float scale = 1.0f;
-  bool pickable = true;
+  bool pickable = true, ghost = false;
   std::vector<atm::gpu::ModelPart> parts;
 
   // Where it stands, turned and sized: the handle's matrix.
@@ -110,7 +110,7 @@ SceneView::~SceneView() {
 void SceneView::set_items(std::vector<SceneItem> items) {
   const auto same = [](const SceneItem &a, const SceneItem &b) {
     return a.id == b.id && a.path == b.path && a.scale == b.scale && a.up_z == b.up_z && a.placed == b.placed && a.turn == b.turn &&
-           a.pickable == b.pickable && a.position[0] == b.position[0] && a.position[1] == b.position[1] && a.position[2] == b.position[2];
+           a.pickable == b.pickable && a.ghost == b.ghost && a.position[0] == b.position[0] && a.position[1] == b.position[1] && a.position[2] == b.position[2];
   };
   if (items.size() == items_.size() && std::equal(items.begin(), items.end(), items_.begin(), same)) {
     items_ = std::move(items); // names may have changed
@@ -192,6 +192,7 @@ void SceneView::layout() {
     p.scale = item.scale;
     p.parts = m.parts;
     p.pickable = item.pickable;
+    p.ghost = item.ghost;
     if (item.placed) {
       p.anchor = {item.position[0], item.position[1], item.position[2]};
       p.turn = item.turn * kPi / 180.0f;
@@ -432,6 +433,11 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
                   c.target[2], c.fov_y, c.aspect);
     key += one;
   }
+  for (const auto &l : paths_) {
+    char one[120];
+    std::snprintf(one, sizeof one, "/%.3f %.3f %.3f %.3f %.3f %.3f", l[0], l[1], l[2], l[3], l[4], l[5]);
+    key += one;
+  }
   if (drawn_key_ != key || !texture_) {
     ATM_PROFILE_SCOPE("ui.viewport.render");
     if (!raster_->has_mesh(kGridMesh))
@@ -459,6 +465,25 @@ SceneEvents SceneView::draw(SDL_Renderer *renderer, ImVec2 size, const std::stri
         if (sel == &p)
           for (int c = 0; c < 3; ++c)
             d.color[size_t(c)] = d.color[size_t(c)] * 0.65f + kAccent[size_t(c)] * 0.35f;
+        if (p.ghost) // faint: most of the way to the background
+          for (int c = 0; c < 3; ++c)
+            d.color[size_t(c)] = d.color[size_t(c)] * 0.35f + kClear[size_t(c)] * 0.65f;
+        items.push_back(d);
+      }
+    }
+    if (!paths_.empty()) {
+      atm::gpu::MeshData m;
+      m.lines = true;
+      for (const auto &l : paths_) {
+        const uint32_t at = uint32_t(m.positions.size() / 3);
+        m.positions.insert(m.positions.end(), {l[0], l[1] + 0.02f, l[2], l[3], l[4] + 0.02f, l[5]});
+        m.indices.insert(m.indices.end(), {at, at + 1});
+      }
+      if (raster_->set_mesh(kPathMesh, m)) {
+        atm::gpu::DrawItem d;
+        d.mesh = kPathMesh;
+        d.lit = false;
+        d.color = kAccent;
         items.push_back(d);
       }
     }

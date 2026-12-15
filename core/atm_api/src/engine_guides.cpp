@@ -112,6 +112,22 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   if (width < 64 || height < 64 || width > 4096 || height > 4096)
     return bad_param("width", "and height must be from 64 to 4096");
 
+  // The point of the shot drawn: its start, its end, or a point between (at: "start", "end" or 0 to 1): the camera there (Step 9) and
+  // the scene's action at that point of the shot's span (Step 10).
+  double at = 0.0;
+  if (params.contains("at")) {
+    const json &a = params["at"];
+    if (a == "start")
+      at = 0.0;
+    else if (a == "end")
+      at = 1.0;
+    else if (a.is_number() && a.get<double>() >= 0.0 && a.get<double>() <= 1.0)
+      at = a.get<double>();
+    else
+      return bad_param("at", "must be \"start\", \"end\" or a number from 0 (the start of the shot) to 1 (its end)");
+  }
+  const double action_t = gen::action_time(shot, at);
+
   // What stands in the scene: the set, then each placement; an entry with no 3D model is listed as not drawn.
   struct Item {
     std::string id, entry, name, path, kind, pose;
@@ -154,13 +170,14 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     ATM_CHECK(item_of("set", scene["set"].get<std::string>(), false, "standing"));
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const std::string chr = p->value("entry", std::string());
-    ATM_TRY(const bool drawn_here, item_of(p.key(), chr, true, p->value("pose", std::string("standing"))));
+    const json now = gen::placement_at(*p, action_t); // where it is at this point of the action
+    ATM_TRY(const bool drawn_here, item_of(p.key(), chr, true, now.value("pose", std::string("standing"))));
     if (!drawn_here) {
       not_drawn.push_back({{"placement", p.key()}, {"entry", chr}, {"name", object_at(cast, chr.c_str()).value("name", chr)}, {"why", "no 3D model"}});
       continue;
     }
-    items.back().at = point_of(p->value("position", json()), {0.0f, 0.0f, 0.0f});
-    items.back().turn = float(p->value("turn", 0.0) * 3.14159265358979 / 180.0);
+    items.back().at = point_of(now.value("position", json()), {0.0f, 0.0f, 0.0f});
+    items.back().turn = float(now.value("turn", 0.0) * 3.14159265358979 / 180.0);
   }
 
   const std::lock_guard<std::mutex> lock(raster_mutex);
@@ -230,19 +247,6 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     drawn.push_back(&it);
   }
 
-  // The camera, as the Camera view has it: at the start, or at a point of its move (at: "start", "end" or 0 to 1).
-  double at = 0.0;
-  if (params.contains("at")) {
-    const json &a = params["at"];
-    if (a == "start")
-      at = 0.0;
-    else if (a == "end")
-      at = 1.0;
-    else if (a.is_number() && a.get<double>() >= 0.0 && a.get<double>() <= 1.0)
-      at = a.get<double>();
-    else
-      return bad_param("at", "must be \"start\", \"end\" or a number from 0 (the start of the camera's move) to 1 (its end)");
-  }
   const json camera = gen::camera_at(shot, at);
   const gpu::Vec3 eye = point_of(camera.value("position", json()), {0.0f, 1.6f, 6.0f});
   const gpu::Vec3 target = point_of(camera.value("target", json()), {0.0f, 1.2f, 0.0f});
@@ -364,7 +368,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   for (const json &p : not_drawn)
     placements.push_back(json{{"placement", p["placement"]}, {"entry", p["entry"]}, {"name", p["name"]}, {"in_frame", false}, {"not_drawn", p["why"]}});
   json result = {{"shot", ref.shot}, {"scene", ref.scene}, {"name", shot.value("name", std::string())}, {"width", width}, {"height", height},
-                 {"framing", framing}, {"poses", poses}, {"at", at},
+                 {"framing", framing}, {"poses", poses}, {"at", at}, {"action_at", action_t},
                  {"lens_mm", lens}, {"colour", to_utf8(dir / "colour.png")}, {"depth", to_utf8(dir / "depth.png")}, {"placements", std::move(placements)}};
   if (!problems.empty())
     result["problems"] = std::move(problems);
@@ -611,10 +615,14 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const ShotWords words = shot_words(guides, w.cast);
   const std::string first = frame.value("path", std::string());
 
-  // A camera that moves (Step 9): its move in words, how it ends (the end camera's framing), and on asking an end frame made from
-  // the end camera's guides with the first frame's seed, given to the video model as the picture to end on.
-  const bool moves = gen::camera_moves(w.shot);
-  const std::string move = gen::camera_move_words(w.shot, params.value("seconds", 5.0));
+  // A shot that moves: its camera (Step 9) or the people in it (Step 10). The moves in words, how it ends (the end's framing), and on
+  // asking an end frame made from the end's guides with the first frame's seed, given to the video model as the picture to end on.
+  const bool moves = gen::shot_moves(w.scene, w.shot);
+  const double seconds = params.value("seconds", 5.0);
+  const std::string move = gen::camera_move_words(w.shot, seconds), action = gen::action_words(w.scene, w.shot, w.cast, seconds);
+  json warnings = json::array();
+  for (const std::string &warn : gen::action_warnings(w.scene, w.shot, w.cast, seconds))
+    warnings.push_back(warn);
   json end_guides = json::object(), end_frame = json();
   if (moves) {
     json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}, {"at", "end"}};
@@ -650,7 +658,10 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const std::string last = end_frame.is_object() ? end_frame.value("path", std::string()) : std::string();
 
   // 2. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
+  // The start pose first (a model takes a pose said first, Step 5), the words of the shot, the action, then the camera's move.
   std::string body = (words.poses.empty() ? "" : words.poses + " ") + w.prompt;
+  if (!action.empty())
+    body += " " + action;
   if (!move.empty())
     body = params.value("move_words", std::string("after")) == "first" ? move + " " + body : body + " " + move;
   std::string where = words.cast;
@@ -667,7 +678,7 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   if (existing && existing->node->value("media_ref", json::object()).value("type", std::string()) != "workflow")
     existing = nullptr;
   json answer = {{"shot", w.ref.shot}, {"first_frame", first}, {"frame_reused", reuse}, {"framing", guides.value("framing", std::string())}, {"move", move},
-                 {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides}};
+                 {"action", action}, {"model", model}, {"image_model", frame.value("image_model", std::string())}, {"sound", sound}, {"guides", guides}};
   if (!existing) {
     json create = {{"project", w.project_ref}, {"prompt", clip_prompt}, {"model", model}, {"start_image", first}, {"name", name},
                    {"shot_link", link}, {"label", "Generate the shot " + name}, {"with_audio", sound == "model"}};
@@ -702,6 +713,8 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   answer["clip"] = clip;
   if (!last.empty())
     answer["end_frame"] = last;
+  if (!warnings.empty())
+    answer["warnings"] = std::move(warnings);
 
   // 3. Made: a job (jobs.get follows it); the finished clip gets a Take and selects it, the earlier ones stay.
   if (params.value("run", true)) {
@@ -750,16 +763,35 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
     if (canvas.value("height", 0) > 0)
       aspect = double(canvas.value("width", 1920)) / double(canvas.value("height", 1080));
   }
-  json picked = scene; // the cuts between the shots that are made, in their order
+  // split_action: each shot shows its own equal part of the scene's action, in order (one task with what is made).
+  json split_ops = json::array();
+  json scene_now = scene;
+  if (params.value("split_action", false)) {
+    const json spans = gen::split_action(scene);
+    for (auto it = spans.begin(); it != spans.end(); ++it) {
+      const json &shot = scene["shots"][it.key()];
+      split_ops.push_back(set_op(it.key(), shot, "span", *it));
+      scene_now["shots"][it.key()]["span"] = *it;
+    }
+  }
+  json picked = scene_now; // the cuts between the shots that are made, in their order
   picked["shot_order"] = order;
   picked["shots"] = json::object();
   for (const std::string &id : order)
-    picked["shots"][id] = scene["shots"][id];
+    picked["shots"][id] = scene_now["shots"][id];
   const json cuts = gen::scene_cuts(picked, cast, aspect);
   json names = json::array();
   for (const std::string &id : order)
     names.push_back(scene["shots"][id].value("name", id));
   json answer = {{"scene", scene_id}, {"shots", names}, {"cuts", cuts}};
+  json warnings = json::array();
+  for (const std::string &id : order)
+    for (const std::string &warn : gen::action_warnings(scene_now, scene_now["shots"][id], cast, params.value("seconds", 5.0)))
+      warnings.push_back("\"" + scene_now["shots"][id].value("name", id) + "\": " + warn);
+  if (!warnings.empty())
+    answer["warnings"] = warnings;
+  if (!split_ops.empty())
+    answer["spans"] = gen::split_action(scene);
   if (params.value("check_only", false))
     return answer;
 
@@ -775,10 +807,19 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   for (const auto &[id, job] : jobs)
     if ((job->kind == "gen.run" || job->kind == "scene.generate") && job->output == to_utf8(pr->dir) && job->state.load() == Job::running)
       return fail(ErrorCode::InvalidArgument, "G_BUSY", "This project is already being generated.", {}, "Follow it with jobs.get " + id + ", or stop it with jobs.cancel.");
+  const std::string task = call_task.empty() ? "scene_" + new_id("t").substr(4) : call_task;
+  if (!split_ops.empty()) { // the spans first (the frames are made at their starts), in the task of what is made
+    const std::string before = call_task;
+    call_task = task;
+    auto split = project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", split_ops}, {"label", "Split the action over the shots"}}}});
+    call_task = before;
+    if (!split)
+      return tl::unexpected(split.error());
+  }
   struct FrameWork {
     std::string shot, name, path, layout;
     json image;
-    bool end = false; // the end frame of a moving camera (end_frame), made with the seed of the shot's first frame
+    bool end = false; // the end frame of a shot that moves (end_frame), made with the seed of the shot's first frame
   };
   std::vector<FrameWork> frames;
   const bool new_frames = params.value("new_frames", false);
@@ -792,7 +833,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       return !new_frames && k.is_object() && k.value("layout", std::string()) == layout && fs::exists(to_path(k.value("path", std::string())), ec);
     };
     const bool start_ok = current(kept);
-    const bool end_wanted = params.value("end_frame", false) && gen::camera_moves(w.shot), end_ok = current(w.shot.value("end_frame", json()));
+    const bool end_wanted = params.value("end_frame", false) && gen::shot_moves(w.scene, w.shot), end_ok = current(w.shot.value("end_frame", json()));
     for (const bool end : {false, true}) {
       if (end ? (!end_wanted || end_ok) : start_ok)
         continue; // up to date: shot.generate uses it
@@ -827,7 +868,6 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   job->units_total.store(int64_t(frames.size()) + kVideoUnits);
   job->detail = frames.empty() ? "Starting the videos" : "Making the first frame of " + frames.front().name;
   jobs[job->id] = job;
-  const std::string task = call_task.empty() ? "scene_" + new_id("t").substr(4) : call_task;
   json shot_params = json::object();
   for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words"})
     if (params.contains(key))

@@ -10,6 +10,7 @@
 #include "atm/base/profiler.hpp"
 #include "atm/gen/cast.hpp"
 #include "atm/gen/stand_in.hpp"
+#include "atm/gen/world.hpp"
 #include "uidriver.hpp"
 #include "viewport.hpp"
 
@@ -86,10 +87,10 @@ bool App::entry_model(const json &entry, const std::string &pose, SceneItem &ite
   return !path.empty();
 }
 
-std::vector<SceneItem> App::scene_items(const json &scene, int &without) const {
+std::vector<SceneItem> App::scene_items(const json &scene, int &without, double t, bool ghosts, std::vector<std::array<float, 6>> *paths) const {
   const json &cast = object_in(doc_, "cast");
   std::vector<SceneItem> items;
-  // The set, around everything and not picked; then each placement where it stands, a person in their pose.
+  // The set, around everything and not picked; then each placement where it is at `t`, a person in their pose there.
   const std::string set = scene.value("set", json()).is_string() ? scene["set"].get<std::string>() : std::string();
   if (SceneItem item; !set.empty() && entry_model(object_in(cast, set.c_str()), "standing", item)) {
     item.id = "set:" + set;
@@ -97,22 +98,72 @@ std::vector<SceneItem> App::scene_items(const json &scene, int &without) const {
     item.pickable = false;
     items.push_back(std::move(item));
   }
+  const auto put = [](SceneItem &item, const json &at) {
+    const json pos = at.value("position", json::array({0.0, 0.0, 0.0}));
+    for (int i = 0; i < 3; ++i)
+      item.position[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
+    item.turn = at.value("turn", 0.0f);
+  };
   for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
     const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
+    const bool moves = atm::gen::placement_moves(*p);
+    // The selected one with End chosen stands at its end; the others where the action has them at t.
+    const double here = moves && p.key() == selected_placement_ && place_end_ ? 1.0 : t;
+    const json now = atm::gen::placement_at(*p, here);
     SceneItem item;
-    if (!entry_model(entry, p->value("pose", std::string("standing")), item)) {
+    if (!entry_model(entry, now.value("pose", std::string("standing")), item)) {
       ++without;
       continue;
     }
     item.id = p.key();
     item.placed = true;
-    const json pos = p->value("position", json::array({0.0, 0.0, 0.0}));
-    for (int i = 0; i < 3; ++i)
-      item.position[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
-    item.turn = p->value("turn", 0.0f);
+    put(item, now);
     items.push_back(std::move(item));
+    if (!ghosts || !moves)
+      continue;
+    const json other = atm::gen::placement_at(*p, here >= 1.0 ? 0.0 : 1.0); // the other end of the walk, faint
+    SceneItem ghost;
+    if (entry_model(entry, other.value("pose", std::string("standing")), ghost)) {
+      ghost.id = p.key() + "/~";
+      ghost.placed = true;
+      ghost.ghost = true;
+      put(ghost, other);
+      items.push_back(std::move(ghost));
+    }
+    if (paths) {
+      const json a = atm::gen::placement_at(*p, 0.0)["position"], b = atm::gen::placement_at(*p, 1.0)["position"];
+      paths->push_back({a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), b[0].get<float>(), b[1].get<float>(), b[2].get<float>()});
+    }
   }
   return items;
+}
+
+void App::place_pick(const json &scene, const std::string &picked) {
+  const size_t mark = picked.rfind("/~");
+  const std::string pid = mark == std::string::npos ? picked : picked.substr(0, mark);
+  const json &placements = object_in(scene, "placements");
+  if (!placements.contains(pid))
+    return;
+  const bool other_end = mark != std::string::npos;
+  place_end_ = other_end ? (selected_placement_ == pid ? !place_end_ : true) : (selected_placement_ == pid && place_end_);
+  place_form_active_ = false;
+  world_select(placements[pid].value("entry", std::string()));
+  selected_placement_ = pid;
+}
+
+void App::place_moved(const json &scene, const std::string &pid, const float position[3], float turn) {
+  const json &placement = object_in(object_in(scene, "placements"), pid.c_str());
+  while (turn > 180.0f)
+    turn -= 360.0f;
+  while (turn <= -180.0f)
+    turn += 360.0f;
+  const json where = {{"position", {round_to(position[0], 0.001), round_to(position[1], 0.001), round_to(position[2], 0.001)}}, {"turn", round_to(turn, 0.1)}};
+  json m = {{"placement", pid}};
+  if (place_end_ && atm::gen::placement_moves(placement))
+    m["end"] = where;
+  else
+    m.update(where);
+  world_scene_update({{"move", json::array({m})}}, "move");
 }
 
 void App::use_view(int owner) {
@@ -349,13 +400,75 @@ void App::draw_placement_form() {
   const json &placement = object_in(object_in(scene, "placements"), selected_placement_.c_str());
   if (placement.empty())
     return;
+  const json &entry = object_in(object_in(doc_, "cast"), placement.value("entry", std::string()).c_str());
+  const bool person = entry.value("kind", std::string("character")) == "character";
+  const bool moves = atm::gen::placement_moves(placement), end = moves && place_end_;
+  const json shown = atm::gen::placement_at(placement, end ? 1.0 : 0.0); // the end the fields edit
   if (!place_form_active_) {
-    const json pos = placement.value("position", json::array({0.0, 0.0, 0.0}));
+    const json pos = shown.value("position", json::array({0.0, 0.0, 0.0}));
     for (int i = 0; i < 3; ++i)
       place_edit_[i] = pos.is_array() && pos.size() == 3 && pos[size_t(i)].is_number() ? pos[size_t(i)].get<float>() : 0.0f;
-    place_edit_[3] = placement.value("turn", 0.0f);
+    place_edit_[3] = shown.value("turn", 0.0f);
   }
   section_label(("IN " + scene.value("name", world_scene_)).c_str());
+  // Where a person goes in the scene's action (Step 10): Add, then Start / End (which one the fields and the handle edit), Stays here.
+  if (person && !moves) {
+    if (soft_button("place_add_end", "Add where they go", ImVec2(0.0f, 28.0f)))
+      pending_ = [this, pid = selected_placement_, placement] {
+        const json at = placement.value("position", json::array({0.0, 0.0, 0.0}));
+        const double turn = placement.value("turn", 0.0) * 3.14159265358979 / 180.0;
+        const json there = {round_to(float(at[0].get<double>() + 2.0 * std::sin(turn)), 0.001), at[1], round_to(float(at[2].get<double>() + 2.0 * std::cos(turn)), 0.001)};
+        place_end_ = true;
+        world_scene_update({{"move", json::array({{{"placement", pid}, {"end", {{"position", there}}}}})}}, "end");
+        say("Now they walk 2 m ahead during the scene's action: this is where they end. Move it, turn it, give it a pose; Start goes back.", false, true);
+      };
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Give them a place to end: they walk there in the scene's action, every shot showing its part of it");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  } else if (moves) {
+    if (soft_button("place_start", "Start", ImVec2(70.0f, 28.0f), true, !end)) {
+      place_end_ = false;
+      place_form_active_ = false;
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button("place_end", "End", ImVec2(70.0f, 28.0f), true, end)) {
+      place_end_ = true;
+      place_form_active_ = false;
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button("place_remove_end", "Stays here", ImVec2(0.0f, 28.0f)))
+      pending_ = [this, pid = selected_placement_] {
+        place_end_ = false;
+        world_scene_update({{"move", json::array({{{"placement", pid}, {"end", nullptr}}})}}, "end");
+        say("They stay where they start. Ctrl+Z brings the walk back.", false, true);
+      };
+    // The action in words, as the scene's first shot (or a camera in front) sees all of it in 5 s.
+    json whole = json::object();
+    for (const std::string &hid : atm::gen::shots_in_order(scene)) {
+      whole["camera"] = object_in(object_in(scene, "shots"), hid.c_str()).value("camera", json::object());
+      break;
+    }
+    if (!whole.contains("camera"))
+      whole["camera"] = atm::gen::default_camera();
+    const std::string words = atm::gen::action_words(scene, whole, object_in(doc_, "cast"), 5.0);
+    if (!words.empty()) {
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextColored(hexv(look::fg2), "%s", words.c_str());
+      ImGui::PopTextWrapPos();
+      ui_mark("place_action_words");
+    }
+    ImGui::TextColored(hexv(look::fg3), "Editing where they %s", end ? "end" : "start");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  }
+  // An edit of the end goes to {end: ...}; of the start to the placement itself.
+  const auto edit = [this, end](const std::string &pid, json fields, const char *what) {
+    json m = {{"placement", pid}};
+    if (end)
+      m["end"] = std::move(fields);
+    else
+      m.update(fields);
+    world_scene_update({{"move", json::array({m})}}, what);
+  };
   bool active = false;
   ImGui::TextColored(hexv(look::fg3), "Position (m)");
   ImGui::SetNextItemWidth(-1.0f);
@@ -363,8 +476,8 @@ void App::draw_placement_form() {
   ui_mark("field:place_position");
   active = active || ImGui::IsItemActive();
   if (ImGui::IsItemDeactivatedAfterEdit())
-    pending_ = [this, pid = selected_placement_, x = place_edit_[0], y = place_edit_[1], z = place_edit_[2]] {
-      world_scene_update({{"move", json::array({{{"placement", pid}, {"position", {round_to(x, 0.001), round_to(y, 0.001), round_to(z, 0.001)}}}})}}, "move");
+    pending_ = [edit, pid = selected_placement_, x = place_edit_[0], y = place_edit_[1], z = place_edit_[2]] {
+      edit(pid, {{"position", {round_to(x, 0.001), round_to(y, 0.001), round_to(z, 0.001)}}}, "move");
     };
   ImGui::TextColored(hexv(look::fg3), "Turn (degrees; 0 faces the default camera)");
   ImGui::SetNextItemWidth(-1.0f);
@@ -372,22 +485,17 @@ void App::draw_placement_form() {
   ui_mark("field:place_turn");
   active = active || ImGui::IsItemActive();
   if (ImGui::IsItemDeactivatedAfterEdit())
-    pending_ = [this, pid = selected_placement_, t = place_edit_[3]] {
-      world_scene_update({{"move", json::array({{{"placement", pid}, {"turn", round_to(t, 0.1)}}})}}, "turn");
-    };
+    pending_ = [edit, pid = selected_placement_, t = place_edit_[3]] { edit(pid, {{"turn", round_to(t, 0.1)}}, "turn"); };
   place_form_active_ = active;
   // A person's pose: their stand-in takes it, and the framing words of a shot say it.
-  const json &entry = object_in(object_in(doc_, "cast"), placement.value("entry", std::string()).c_str());
-  if (entry.value("kind", std::string("character")) == "character") {
+  if (person) {
     ImGui::TextColored(hexv(look::fg3), "Pose");
-    const std::string pose = placement.value("pose", std::string("standing"));
+    const std::string pose = end ? placement["end"].value("pose", placement.value("pose", std::string("standing"))) : placement.value("pose", std::string("standing"));
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::BeginCombo("##place_pose", atm::gen::pose_label(pose).c_str())) {
       for (const std::string_view one : atm::gen::kPoses) {
         if (ImGui::Selectable(atm::gen::pose_label(one).c_str(), pose == one) && pose != one)
-          pending_ = [this, pid = selected_placement_, v = std::string(one)] {
-            world_scene_update({{"move", json::array({{{"placement", pid}, {"pose", v}}})}}, "pose");
-          };
+          pending_ = [edit, pid = selected_placement_, v = std::string(one)] { edit(pid, {{"pose", v}}, "pose"); };
         ui_mark("place_pose:" + std::string(one));
       }
       ImGui::EndCombo();
@@ -441,6 +549,20 @@ void App::draw_scene_form() {
   ImGui::Dummy(ImVec2(0.0f, 8.0f));
   const size_t placed = object_in(scene, "placements").size(), shots = object_in(scene, "shots").size();
   ImGui::TextColored(hexv(look::fg2), "%zu placed, %zu %s", placed, shots, shots == 1 ? "shot" : "shots");
+  bool any_moves = false;
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p)
+    any_moves = any_moves || atm::gen::placement_moves(*p);
+  if (any_moves) { // the scene's action: a slider and Play over all of it (each shot shows its part)
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::TextColored(hexv(look::fg3), "The scene's action");
+    if (soft_button("world_action_play", world_play_from_ >= 0.0 ? "Stop" : "Play", ImVec2(60.0f, 24.0f)))
+      world_play_from_ = world_play_from_ >= 0.0 ? -1.0 : ImGui::GetTime();
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::SliderFloat("##world_action_t", &world_action_t_, 0.0f, 1.0f, ""))
+      world_play_from_ = -1.0;
+    ui_mark("field:world_action_t");
+  }
   if (shots > 0) {
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
     draw_scene_generate(world_scene_, "scene_generate");

@@ -502,8 +502,17 @@ void App::draw_viewport() {
   int without = 0;
   const json &scene = object_in(object_in(doc_, "scenes"), world_scene_.c_str());
   const bool in_scene = !world_scene_.empty() && !scene.empty();
+  std::vector<std::array<float, 6>> paths;
+  if (in_scene && world_play_from_ >= 0.0) { // Play: the scene's action in five seconds
+    const double t = (ImGui::GetTime() - world_play_from_) / 5.0;
+    world_action_t_ = float(std::min(1.0, t));
+    if (t >= 1.25) {
+      world_play_from_ = -1.0;
+      world_action_t_ = 0.0f;
+    }
+  }
   if (in_scene) {
-    items = scene_items(scene, without);
+    items = scene_items(scene, without, world_action_t_, true, &paths);
   } else {
     for (int k = 0; k < 3; ++k) {
       std::vector<std::pair<std::string, const json *>> rows;
@@ -533,6 +542,7 @@ void App::draw_viewport() {
   }
   const bool any_model = !items.empty();
   scene_view_->set_items(std::move(items));
+  scene_view_->set_paths(std::move(paths));
 
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -645,26 +655,15 @@ void App::draw_viewport() {
         clear_pick();
       }
     } else if (in_scene) {
-      world_select(object_in(object_in(scene, "placements"), ev.picked.c_str()).value("entry", std::string()));
-      selected_placement_ = ev.picked;
+      place_pick(scene, ev.picked);
     } else {
       world_select(ev.picked);
     }
   }
   if (!ev.scaled.empty() && ev.scaled == selected)
     cast_set_model({{"scale", std::round(double(ev.new_scale) * 1000.0) / 1000.0}});
-  if (!ev.moved.empty() && in_scene && ev.moved == selected_placement_) {
-    const auto r = [](float v, double step) { return std::round(double(v) / step) * step; };
-    float turn = ev.new_turn;
-    while (turn > 180.0f)
-      turn -= 360.0f;
-    while (turn <= -180.0f)
-      turn += 360.0f;
-    world_scene_update({{"move", json::array({{{"placement", ev.moved},
-                                               {"position", {r(ev.new_position[0], 0.001), r(ev.new_position[1], 0.001), r(ev.new_position[2], 0.001)}},
-                                               {"turn", r(turn, 0.1)}}})}},
-                       "move");
-  }
+  if (!ev.moved.empty() && in_scene && ev.moved == selected_placement_)
+    place_moved(scene, ev.moved, ev.new_position, ev.new_turn); // its start, or its end when End is chosen
   ImGui::End();
 }
 

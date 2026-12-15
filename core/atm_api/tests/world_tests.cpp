@@ -692,6 +692,142 @@ TEST_CASE("world: a camera that moves in its shot: the path, the move in words, 
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("world: people who move in a shot: the scene's action, a shot's part of it, the words, the cuts and the guides (Step 10)", "[world][gpu][gen]") {
+  using atm::gen::placement_at;
+  // The action of one placement: a walk of 3.5 m to the bench, a turn to the camera, then sitting down.
+  const json mio = {{"entry", "chr_mio"}, {"position", {-2, 0, 0}}, {"turn", 0}, {"end", {{"position", {1.5, 0, 0.4}}, {"turn", 0}, {"pose", "sitting"}}}};
+  CHECK(placement_at(mio, 0.0)["position"] == json::array({-2.0, 0.0, 0.0}));
+  CHECK(placement_at(mio, 0.0)["pose"] == "standing");
+  const json walking = placement_at(mio, 0.3);
+  CHECK(walking["pose"] == "walking");
+  CHECK(walking["position"][0].get<double>() > -2.0);
+  CHECK(walking["position"][0].get<double>() < 1.5);
+  CHECK(std::abs(walking["turn"].get<double>() - 83.5) < 0.5); // facing the way she walks
+  CHECK(placement_at(mio, 0.7)["pose"] == "standing");          // the walk done, turning
+  CHECK(placement_at(mio, 1.0)["pose"] == "sitting");
+  CHECK(placement_at(mio, 1.0)["position"] == json::array({1.5, 0.0, 0.4}));
+  CHECK(placement_at(json{{"position", {1, 0, 2}}, {"turn", 30}}, 0.5)["position"] == json::array({1.0, 0.0, 2.0})); // no end: still
+
+  // The words, from a scene with the bench and a second person who walks to nowhere in particular.
+  const json cast = {{"chr_mio", {{"name", "Mio"}, {"kind", "character"}}},
+                     {"chr_ana", {{"name", "Ana"}, {"kind", "character"}}},
+                     {"chr_bench", {{"name", "Bench"}, {"kind", "prop"}}}};
+  json scene = {{"name", "Pier"}, {"placements", {{"plc_mio", mio}, {"plc_bench", {{"entry", "chr_bench"}, {"position", {1.5, 0, 0}}}}}}};
+  const json whole = {{"camera", {{"position", {0, 1.6, 6}}, {"target", {0, 1.2, 0}}, {"lens_mm", 35}}}};
+  CHECK(atm::gen::action_moves(scene, whole));
+  CHECK(atm::gen::action_words(scene, whole, cast, 5.0) == "Mio walks to the bench, turns right and sits down on it.");
+  CHECK(atm::gen::action_warnings(scene, whole, cast, 5.0).empty());
+  const auto rushed = atm::gen::action_warnings(scene, whole, cast, 1.0);
+  REQUIRE(rushed.size() == 2); // 3.5 m in 0.6 s, and sitting down in 0.2 s
+  CHECK(rushed[0].find("rushed") != std::string::npos);
+  CHECK(atm::gen::action_words(scene, whole, cast, 1.0).find("Mio runs to the bench") == 0);
+  json first = whole, second = whole;
+  first["span"] = {0.0, 0.5};
+  second["span"] = {0.5, 1.0};
+  CHECK(atm::gen::action_words(scene, first, cast, 5.0) == "Mio walks slowly towards the bench.");
+  CHECK(atm::gen::action_words(scene, second, cast, 5.0) == "Mio walks slowly to the bench, turns right and sits down on it.");
+  json after = whole;
+  after["span"] = {0.95, 1.0};
+  CHECK_FALSE(atm::gen::action_moves(scene, after)); // she is already sitting
+  CHECK(atm::gen::action_words(scene, after, cast, 5.0).empty());
+  scene["placements"]["plc_ana"] = {{"entry", "chr_ana"}, {"position", {-2, 0, -2}}, {"end", {{"position", {2, 0, -2}}, {"turn", 90}}}};
+  CHECK(atm::gen::action_words(scene, whole, cast, 5.0).find("Ana walks across the frame from left to right.") != std::string::npos);
+  scene["placements"]["plc_ana"]["end"] = {{"position", {-2, 0, 3}}, {"turn", 0}};
+  CHECK(atm::gen::action_words(scene, whole, cast, 5.0).find("Ana walks towards the camera.") != std::string::npos);
+  // The checks.
+  std::vector<atm::gen::Problem> problems;
+  json bad = {{"scn_1", {{"name", "Pier"}, {"placements", {{"plc_1", {{"entry", "chr_mio"}, {"end", {{"pose", "flying"}}}}}}},
+                         {"shots", {{"sht_1", {{"name", "A"}, {"camera", whole["camera"]}, {"span", {0.6, 0.2}}}}}}}}};
+  atm::gen::check_world(bad, cast, problems);
+  REQUIRE(problems.size() == 2);
+  CHECK(problems[0].path == "plc_1/end/pose");
+  CHECK(problems[1].path == "sht_1/span");
+
+  // The Tools: an end given, laid over, said; a shot's span; the repeat cut and split_action; the guides at the end; the prompt.
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-action");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mio"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Bench"}, {"kind", "prop"}, {"description", "a wooden bench"}});
+  json made_scene = ok(e, "scene.create", {{"project", project}, {"name", "Pier"},
+                                           {"place", json::array({{{"entry", "Mio"}, {"position", {-2, 0, 0}}, {"end", {{"position", {1.5, 0, 0.4}}}}},
+                                                                  {{"entry", "Bench"}, {"position", {1.5, 0, 0}}}})}});
+  std::string mio_id;
+  for (const json &p : made_scene["placements"])
+    if (p["name"] == "Mio")
+      mio_id = p["id"];
+  REQUIRE(!mio_id.empty());
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Wide"}, {"prompt", "Dusk on the pier."}, {"camera", whole["camera"]}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["action"] == "Mio walks slowly to the bench."); // 3.5 m in all of 5 s
+  json moved = ok(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"move", json::array({{{"placement", mio_id}, {"end", {{"pose", "sitting"}, {"turn", 0}}}}})}});
+  for (const json &p : moved["placements"])
+    if (p["id"] == mio_id)
+      CHECK(p["end"] == json{{"position", {1.5, 0, 0.4}}, {"turn", 0}, {"pose", "sitting"}}); // laid over the end it had
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}})["action"] == "Mio walks to the bench, turns right and sits down on it.");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"move", json::array({{{"placement", mio_id}, {"end", {{"pose", "flying"}}}}})}}).rule == "E_PARAM");
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Wide"}, {"span", {0.5, 0.5}}}).rule == "E_PARAM");
+  ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Side"}, {"prompt", "Dusk on the pier."},
+                        {"camera", {{"position", {5, 1.4, 1}}, {"target", {0, 1.0, 0}}, {"lens_mm", 35}}}});
+  json check = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"check_only", true}, {"model", "attome-mock"}});
+  bool repeat = false;
+  for (const json &c : check["cuts"])
+    repeat = repeat || c["kind"] == "repeat";
+  CHECK(repeat); // both shots show the whole walk
+  check = ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"check_only", true}, {"split_action", true}, {"model", "attome-mock"}});
+  for (const json &c : check["cuts"])
+    CHECK(c["kind"] != "repeat");
+  CHECK(check["spans"].size() == 2);
+  CHECK_FALSE(ok(e, "shot.get", {{"project", project}, {"shot", "Wide"}}).contains("span")); // only checked: nothing changed
+  const json spanned = ok(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"span", {0.8, 1.0}}});
+  CHECK(spanned["span"] == json::array({0.8, 1.0}));
+  CHECK(spanned["action"] == "Mio sits down on the bench.");
+  CHECK_FALSE(ok(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"span", nullptr}}).contains("span"));
+
+  // The guides: at the start she stands at the lamp's side of the frame, at the end she sits by the bench, nearer the right.
+  auto start = e.call("shot.render", {{"project", project}, {"shot", "Wide"}});
+  if (!start && start.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("no GPU raster here: " << start.error().message);
+    return;
+  }
+  REQUIRE(start);
+  const json end = ok(e, "shot.render", {{"project", project}, {"shot", "Wide"}, {"at", "end"}});
+  const auto box_of = [&](const json &guides) {
+    for (const json &p : guides["placements"])
+      if (p["placement"] == mio_id)
+        return p;
+    return json();
+  };
+  CHECK(box_of(end)["box"][0].get<double>() > box_of(*start)["box"][0].get<double>() + 0.2);
+  CHECK(box_of(end)["framing"].get<std::string>().find("sitting") != std::string::npos);
+  CHECK(box_of(*start)["framing"].get<std::string>().find("sitting") == std::string::npos);
+  CHECK(end["action_at"] == 1.0);
+
+  // shot.generate: the start pose, the shot's words, the action, how it starts and ends; the rushed warning on a short shot.
+  const json made = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"seconds", 5}, {"run", false}, {"model", "attome-mock"}});
+  CHECK(made["action"] == "Mio walks to the bench, turns right and sits down on it.");
+  const json clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"];
+  const std::string words = clip["media_ref"]["inputs"]["prompt"];
+  CHECK(words.find("Dusk on the pier. Mio walks to the bench, turns right and sits down on it.") == 0);
+  CHECK(words.find("At the start: {Mio}") != std::string::npos);
+  CHECK(words.find("At the end: {Mio}") != std::string::npos);
+  const json quick = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"seconds", 1}, {"run", false}, {"model", "attome-mock"}});
+  CHECK(quick["warnings"].size() == 2);
+  // split_action for real: the spans set in the same task as what is made (one Undo takes it all).
+  ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"split_action", true}, {"model", "attome-mock"}, {"seconds", 1}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}})["span"] == json::array({0.5, 1.0}));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
   World w;
   // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.

@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut.
 
 ## The idea
 
@@ -742,6 +742,79 @@ Not in this step: more than two keys (a path through several points), a camera t
 - 9f: [world] test (59 checks); comfy graph test; `ux_shot_move.ps1` (add, End lens apart from the start, slider, free view with
   both, No move, Ctrl+Z).
 - Next for moves: an end frame made from the first frame (an edit of it, not a new picture) so they agree; words for a crane.
+
+## Step 10: people who move in a shot (designed and built 2026-12-15)
+
+Today a placement is one moment: where a person stands, which way they face, their pose. When a shot asks for a walk the video model
+invents the path, the speed and where they stop, and the next shot does not know where they ended. The 3D can say all of it.
+
+### 10a: the data: the scene's action, and the part a shot shows
+- A placement may have `end`: {position?, turn?, pose?} (what it leaves out stays as at the start; null takes it away). The scene's
+  action is every placement going from its start to its end, together: a straight walk on the ground, then the turn, then the pose
+  ("walks to the bench, turns, sits down"). Only people walk; a thing with an end is carried or pushed, said as such (later).
+- A shot shows a part of the action: `span` [from, to] (0..1, default [0, 1], the whole of it). Coverage, the way films are shot:
+  each shot sees the same walk from its own camera, and the cut decides which part of it each one shows.
+- `gen::placement_at(scene, placement, t)` gives where it is at t; shot.render / the guides at `at` use the shot's span (the
+  shot's start is the action at span.from, its end at span.to). The layout hash includes `end` and `span`.
+
+### 10b: the words
+- From the start and end, in the shot's own seconds over its span: "Mara walks to the bench and sits down." Walks slowly / walks
+  / hurries / runs from the speed (under 0.8, to 1.8, to 3 m/s, above); "to <a placed thing>" when she ends within 1 m of it, else
+  by the camera: towards the camera, away from it, from left to right across the frame. Turns are said when over 45 degrees
+  ("turns to the sea" when she then faces a placed thing or the set's side). A pose change: sits down, stands up, kneels.
+- In the prompt: the start pose first, as Step 5 found (a picture model takes a pose said first), then the action, then the
+  movement, then the camera's move (Step 9). A shot whose span holds no movement says only the pose at its span (a shot after the
+  walk shows her sitting).
+- A check (no refusal): a walk faster than 3 m/s, or a pose change in under a second of the shot, is said as "this will look rushed".
+
+### 10c: the scene as a sequence (Step 8, with the action)
+- A new cut kind, "repeat": two shots in a row both show a part of the action where someone moves (she walks to the bench twice).
+  "Generate the scene" offers to split the action over the shots in order (each gets an equal part, or by their lengths); the
+  agent does the same with `shot.update {span}` or `scene.generate {split_action: true}`.
+- Each shot's first frame is made at its span's start, so the shot after the walk starts with her at the bench.
+
+### 10d: the editor
+- World and the Shot free view: a selected person gets "Add where they go" (an end 2 m in front of them), then Start / End like the
+  camera (the fields, the pose and the handle edit the one chosen); the end is drawn as a faint figure, with a line on the ground.
+- One slider plays the shot: the camera's move and the people's together, over the shot's span; the scene's slider in World plays
+  the whole action.
+- The Shot panel: "Shows the action from __ to __" (two values); the Shots list marks a shot that holds movement.
+
+### 10e: the lab (ComfyUI, no download)
+- The pier: Mara walks from the lamp to the bench and sits down. (1) one wide shot of it, words only, 2 seeds; (2) across the
+  frame and towards the camera, 2 seeds each; (3) two shots with the action split (wide: the walk; side: she sits and looks at the
+  sea), 2 seeds. About 8 videos of 5 s (12 min). Questions: does she walk where the 3D says and stop at the bench, does the speed
+  match, does the second shot start where the first ended, does the pose change happen.
+
+### 10f: tests
+- [world]: end kept and checked, placement_at at a few t, span checked, the words for walk / speed / to a thing / direction / pose
+  change / turn, the rushed check, the repeat cut, split_action, the guides at span ends, the layout hash, Undo. UI:
+  `ux_person_move.ps1` (add where she goes, move the end, the slider, the span fields, the repeat cut in Generate the scene).
+
+Not in this step: paths through several points, two people touching or handing things, a camera that follows someone (a camera
+move and a walk can be combined, but it does not track them), things carried.
+
+### As built (2026-12-15)
+- 10a: a placement's `end` {position?, turn?, pose?} (scene.create place, scene.update move: laid over the end it has; null takes
+  it away; checked). `gen::placement_at(placement, t)`: the walk (straight, facing the way it goes, the walking pose), then the turn,
+  then the end's pose at the middle of its part; the parts take the walk's length at 1.2 m/s, 0.6 and 1.0. An end with no turn faces
+  the way the walk went. A shot's `span` (shot.create / shot.update; null: all of it); `gen::action_time(shot, t)`. The layout hash
+  includes both. shot.render `at` is now a point of the shot: its camera and its people there (answers `action_at`).
+- 10b: `gen::action_words`: walks slowly / walks / hurries / runs; to (or towards, when the walk ends in a later shot) a thing within
+  1 m of where it ends; else towards / away from the camera or across the frame; turns left / right / round over 45 degrees; sits down
+  (on it / on the bench), stands up, crosses the arms ... In the video prompt after the shot's words, before the camera's move;
+  "At the start / At the end" when the shot moves. `gen::action_warnings` (over 3 m/s; a pose change in under 1 s): shot.generate
+  and scene.generate answer `warnings`. shot.get / shot.list answer `action`.
+- 10c: cut kind `repeat`; `gen::split_action`; `scene.generate {split_action}` sets the spans first, in the same task (one Undo).
+- 10d: World and Shot: Properties of a person: "Add where they go" (2 m ahead), Start / End / "Stays here", the action in words; the
+  fields, the pose and the handle edit the chosen end. The other end is drawn faint (a click on it edits that end) with a line on the
+  ground. The scene form in World: "The scene's action" slider and Play. Shot panel: the shot's part of the action in words (and
+  warnings), the slider and Play move the people too, "Shows the scene's action from / to". The Shots list arrow marks any shot that
+  moves. Generate the scene: when shots repeat the walk, "Split the action over the shots" is offered, on (unticked: the repeat is said).
+- 10e (FILM_LAB 63): walks done as planned in 6 of 6 single shots; split over two shots, the second continues the walk and she sits
+  in 2 of 2. A turn is not seen as such.
+- 10f: [world] test (70 checks); `ux_person_move.ps1`.
+- Not done: the World slider does not move the camera marks; ghosts are not drawn in the camera view (on purpose: it is the picture).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.
