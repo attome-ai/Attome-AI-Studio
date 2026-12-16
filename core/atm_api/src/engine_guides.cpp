@@ -247,7 +247,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     drawn.push_back(&it);
   }
 
-  const json camera = gen::camera_at(shot, at);
+  const json camera = gen::camera_at(scene, shot, at); // a camera that follows someone goes with their walk (Step 12)
   const gpu::Vec3 eye = point_of(camera.value("position", json()), {0.0f, 1.6f, 6.0f});
   const gpu::Vec3 target = point_of(camera.value("target", json()), {0.0f, 1.2f, 0.0f});
   const double lens = camera.value("lens_mm", gen::kDefaultLensMm);
@@ -618,14 +618,17 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   // A shot that moves: its camera (Step 9) or the people in it (Step 10). The moves in words, how it ends (the end's framing), and on
   // asking an end frame made from the end's guides with the first frame's seed, given to the video model as the picture to end on.
   const bool moves = gen::shot_moves(w.scene, w.shot);
-  // People who talk (Step 11): a shot with lines lasts as long as they take, unless seconds is given.
+  // People who talk (Step 11): a shot with lines lasts as long as they take (and as the walk, Step 12), unless seconds is given.
   const json lines = gen::shot_lines(w.scene, w.shot);
-  const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : lines.empty() ? 5.0 : gen::lines_seconds(lines);
-  const std::string move = gen::camera_move_words(w.shot, seconds), action = gen::action_words(w.scene, w.shot, w.cast, seconds);
+  const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : gen::shot_seconds(w.scene, w.shot);
+  const std::string move = gen::camera_follows(w.shot) ? gen::camera_follow_words(w.scene, w.shot, w.cast, seconds) : gen::camera_move_words(w.shot, seconds);
+  const std::string action = gen::action_words(w.scene, w.shot, w.cast, seconds);
   json warnings = json::array();
   for (const std::string &warn : gen::action_warnings(w.scene, w.shot, w.cast, seconds))
     warnings.push_back(warn);
   for (const std::string &warn : gen::line_warnings(w.scene, w.shot, w.cast, params.contains("seconds") ? seconds : 0.0))
+    warnings.push_back(warn);
+  for (const std::string &warn : gen::follow_warnings(w.scene, w.shot, w.cast, seconds))
     warnings.push_back(warn);
   json end_guides = json::object(), end_frame = json();
   if (moves) {
@@ -870,11 +873,12 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   json warnings = json::array();
   for (const std::string &id : order) {
     const json &shot = scene_now["shots"][id];
-    const double lines_need = gen::lines_seconds(gen::shot_lines(scene_now, shot));
-    const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : lines_need > 0.0 ? lines_need : 5.0;
+    const double seconds = params.contains("seconds") ? params.value("seconds", 5.0) : gen::shot_seconds(scene_now, shot);
     for (const std::string &warn : gen::action_warnings(scene_now, shot, cast, seconds))
       warnings.push_back("\"" + shot.value("name", id) + "\": " + warn);
     for (const std::string &warn : gen::line_warnings(scene_now, shot, cast, params.contains("seconds") ? seconds : 0.0))
+      warnings.push_back("\"" + shot.value("name", id) + "\": " + warn);
+    for (const std::string &warn : gen::follow_warnings(scene_now, shot, cast, seconds))
       warnings.push_back("\"" + shot.value("name", id) + "\": " + warn);
   }
   if (!warnings.empty())

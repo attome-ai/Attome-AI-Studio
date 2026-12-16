@@ -86,6 +86,8 @@ std::string shot_layout(const json &scene, const json &shot, const json &cast) {
   json what = {shot.value("camera", json::object()), shot.value("prompt", std::string()), scene.value("set", json()),
                shot.value("camera_end", json()), shot.value("span", json()),
                scene.value("placements", json::object())};
+  if (shot.value("follow", json()).is_object())
+    what.push_back(shot["follow"]); // a camera that follows (Step 12): a new path, new end guides
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const json &entry = object_at(cast, p->value("entry", std::string()).c_str());
     what.push_back(entry.value("model", json()));
@@ -487,9 +489,28 @@ std::string joined(const std::vector<std::string> &parts) {
   return text;
 }
 
+// The people a shot's camera follows (Step 12): its follow's who, as placement IDs; empty when it follows nobody.
+std::vector<std::string> followed(const json &shot) {
+  std::vector<std::string> out;
+  const json f = shot.is_object() ? shot.value("follow", json()) : json();
+  if (f.is_object() && f.value("who", json()).is_array())
+    for (const json &w : f["who"])
+      if (w.is_string())
+        out.push_back(w.get<std::string>());
+  return out;
+}
+std::string follow_how(const json &shot) {
+  const json f = shot.is_object() ? shot.value("follow", json()) : json();
+  return f.is_object() && f.value("how", json()) == "turn" ? "turn" : "move";
+}
+bool followed_by_moving_camera(const json &shot, const std::string &placement) {
+  const std::vector<std::string> who = followed(shot);
+  return follow_how(shot) == "move" && std::find(who.begin(), who.end(), placement) != who.end();
+}
+
 // One person's part of the action in a shot: the words, and how fast the walk and the pose change are.
 struct PersonPart {
-  std::string name, words;
+  std::string name, words, rest; // rest: the words after the name
   double walk_metres = 0.0, walk_seconds = 0.0, pose_seconds = -1.0;
   std::string pose_change;
 };
@@ -524,7 +545,14 @@ std::vector<PersonPart> person_parts(const json &scene, const json &shot, const 
       destination = thing_near(scene, cast, act.end.at);
       if (!destination.empty())
         verb += (b >= act.walk_to - 1e-9 ? " to " : " towards ") + the_name(destination);
-      else {
+      else if (followed_by_moving_camera(shot, p.key())) {
+        // the camera goes with them (Step 12): they stay in the frame, so not "across the frame"; the way they walk as the camera sees it
+        const double ahead = dot(step, forward), side = dot(step, right);
+        if (std::abs(ahead) >= std::abs(side))
+          verb += ahead < 0.0 ? " towards the camera" : " away from the camera";
+        else
+          verb += side > 0.0 ? " to the right" : " to the left";
+      } else {
         const double ahead = dot(step, forward), side = dot(step, right);
         if (std::abs(ahead) >= std::abs(side))
           verb += ahead < 0.0 ? " towards the camera" : " away from the camera";
@@ -559,7 +587,8 @@ std::vector<PersonPart> person_parts(const json &scene, const json &shot, const 
     }
     if (parts.empty())
       continue;
-    part.words = part.name + " " + joined(parts) + ".";
+    part.rest = joined(parts);
+    part.words = part.name + " " + part.rest + ".";
     out.push_back(std::move(part));
   }
   return out;
@@ -607,9 +636,30 @@ bool action_moves(const json &scene, const json &shot) {
 bool shot_moves(const json &scene, const json &shot) { return camera_moves(shot) || action_moves(scene, shot); }
 
 std::string action_words(const json &scene, const json &shot, const json &cast, double seconds) {
+  // People who only walk the same way are said together: "Mara and Tomas walk towards the camera." (Step 12, walking side by side)
+  const std::vector<PersonPart> parts = person_parts(scene, shot, cast, seconds);
+  const auto plural = [](const std::string &rest) -> std::string {
+    if (rest.find(',') != std::string::npos || rest.find(" and ") != std::string::npos)
+      return {}; // more than a walk
+    for (const auto &[one, many] : {std::pair<const char *, const char *>{"walks slowly ", "walk slowly "}, {"walks ", "walk "}, {"hurries ", "hurry "}, {"runs ", "run "}})
+      if (rest.rfind(one, 0) == 0)
+        return many + rest.substr(std::string(one).size());
+    return {};
+  };
   std::string text;
-  for (const PersonPart &part : person_parts(scene, shot, cast, seconds))
-    text += (text.empty() ? "" : " ") + part.words;
+  std::vector<bool> said(parts.size(), false);
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (said[i])
+      continue;
+    std::vector<std::string> names = {parts[i].name};
+    if (!plural(parts[i].rest).empty())
+      for (size_t j = i + 1; j < parts.size(); ++j)
+        if (!said[j] && parts[j].rest == parts[i].rest) {
+          names.push_back(parts[j].name);
+          said[j] = true;
+        }
+    text += (text.empty() ? "" : " ") + (names.size() > 1 ? joined(names) + " " + plural(parts[i].rest) + "." : parts[i].words);
+  }
   return text;
 }
 
@@ -638,6 +688,169 @@ json split_action(const json &scene) {
     const auto r = [](double v) { return std::round(v * 1000.0) / 1000.0; };
     out[order[i]] = json::array({r(double(i) / double(order.size())), r(double(i + 1) / double(order.size()))});
   }
+  return out;
+}
+
+// ---- a camera that follows someone (Step 12) --------------------------------------------------------------------------------------------
+
+namespace {
+
+// The middle of the people followed at the action's time `t`, on the ground; false when none of them is placed.
+bool follow_middle(const json &scene, const json &shot, double t, V3 &out) {
+  const json &placements = object_at(scene, "placements");
+  V3 sum{0, 0, 0};
+  int n = 0;
+  for (const std::string &who : followed(shot)) {
+    const json &p = object_at(placements, who.c_str());
+    if (p.empty())
+      continue;
+    const V3 at = point_of(placement_at(p, t)["position"]);
+    sum = {sum.x + at.x, sum.y + at.y, sum.z + at.z};
+    ++n;
+  }
+  if (n == 0)
+    return false;
+  out = {sum.x / n, sum.y / n, sum.z / n};
+  return true;
+}
+
+std::string one_decimal_text(double v) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.1f", v);
+  return buf;
+}
+
+// A ground vector turned by `degrees` the way turns go (0 faces +z, 90 faces +x).
+V3 turned(V3 v, double degrees) {
+  const double r = degrees * kPi / 180.0, c = std::cos(r), s = std::sin(r);
+  return {v.x * c + v.z * s, v.y, v.z * c - v.x * s};
+}
+
+} // namespace
+
+bool camera_follows(const json &shot) { return !followed(shot).empty(); }
+
+json camera_at(const json &scene, const json &shot, double t) {
+  if (!camera_follows(shot))
+    return camera_at(shot, t);
+  const json cam = full_camera(shot.value("camera", json()));
+  V3 m0, mt;
+  if (!follow_middle(scene, shot, action_time(shot, 0.0), m0) || !follow_middle(scene, shot, action_time(shot, t), mt))
+    return cam;
+  const V3 ps = point_of(cam["position"]), ts = point_of(cam["target"]);
+  json out = cam;
+  if (follow_how(shot) == "turn") { // stays where it stands and turns with them: they keep their place across the frame
+    const V3 a = minus(m0, ps), b = minus(mt, ps);
+    if (ground_length(a) > 0.1 && ground_length(b) > 0.1) {
+      const double delta = wrap180((std::atan2(b.x, b.z) - std::atan2(a.x, a.z)) * 180.0 / kPi);
+      const V3 look = turned(minus(ts, ps), delta);
+      out["target"] = point_json(V3{ps.x + look.x, ps.y + look.y, ps.z + look.z});
+    }
+  } else { // moves with them: where it stands and what it looks at go along with the walk
+    const V3 d = minus(mt, m0);
+    out["position"] = point_json(V3{ps.x + d.x, ps.y + d.y, ps.z + d.z});
+    out["target"] = point_json(V3{ts.x + d.x, ts.y + d.y, ts.z + d.z});
+  }
+  return out;
+}
+
+std::string camera_follow_words(const json &scene, const json &shot, const json &cast, double seconds) {
+  if (!camera_follows(shot))
+    return {};
+  V3 m0, m1;
+  if (!follow_middle(scene, shot, action_time(shot, 0.0), m0) || !follow_middle(scene, shot, action_time(shot, 1.0), m1))
+    return {};
+  const V3 walk = minus(m1, m0);
+  if (ground_length(walk) < 0.3)
+    return {}; // they do not walk in this shot: a still camera (follow_warnings says so)
+  std::vector<std::string> names;
+  const json &placements = object_at(scene, "placements");
+  for (const std::string &who : followed(shot)) {
+    const json &p = object_at(placements, who.c_str());
+    if (const std::string name = text_at(object_at(cast, text_at(p, "entry").c_str()), "name"); !name.empty())
+      names.push_back(name);
+  }
+  if (names.empty())
+    return {};
+  // Side by side: two or more who keep within 1.5 m of each other all the way.
+  bool together = names.size() > 1;
+  for (int i = 0; together && i <= 10; ++i) {
+    std::vector<V3> at;
+    for (const std::string &who : followed(shot))
+      if (const json &p = object_at(placements, who.c_str()); !p.empty())
+        at.push_back(point_of(placement_at(p, action_time(shot, i / 10.0))["position"]));
+    for (size_t a = 0; a < at.size(); ++a)
+      for (size_t b = a + 1; b < at.size(); ++b)
+        together = together && ground_length(minus(at[a], at[b])) <= 1.5;
+  }
+  const std::string who = joined(names) + (together ? (names.size() == 2 ? " as they walk side by side" : " as they walk together") : "");
+  const bool slow = ground_length(walk) / std::max(0.5, seconds) < 0.8;
+  if (follow_how(shot) == "turn")
+    return std::string("The camera stays in place and ") + (slow ? "slowly " : "") + "pans to follow " + who + ".";
+  const json cam = full_camera(shot.value("camera", json()));
+  const V3 off = minus(point_of(cam["position"]), m0);
+  const double along = ground_length(off) < 0.1 ? 0.0 : (off.x * walk.x + off.z * walk.z) / (ground_length(off) * ground_length(walk));
+  const std::string pace = slow ? "slowly " : "";
+  if (along > std::cos(50.0 * kPi / 180.0))
+    return "The camera " + pace + "moves backwards ahead of " + who + ", leading the walk and keeping the same distance.";
+  if (along < -std::cos(50.0 * kPi / 180.0))
+    return "The camera " + pace + "follows behind " + who + ", keeping the same distance.";
+  return "The camera " + pace + "tracks alongside " + who + ", keeping the same distance.";
+}
+
+double walk_seconds(const json &scene, const json &shot) {
+  const auto [a, b] = shot_span(shot);
+  double longest = 0.0;
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (!placement_moves(*p))
+      continue;
+    const Action act = action_of(*p);
+    const V3 step = minus(act.end.at, act.start.at);
+    const double metres = std::sqrt(dot(step, step));
+    const double total = (metres > 0.01 ? std::max(0.5, metres / 1.2) : 0.0) + (act.turns ? 0.6 : 0.0) + (act.poses ? 1.0 : 0.0);
+    longest = std::max(longest, total * (b - a));
+  }
+  return longest;
+}
+
+double shot_seconds(const json &scene, const json &shot) {
+  const double lines = lines_seconds(shot_lines(scene, shot));
+  if (lines <= 0.0)
+    return 5.0;
+  return std::max(lines, std::ceil(walk_seconds(scene, shot) * 2.0 - 1e-9) / 2.0);
+}
+
+std::vector<std::string> follow_warnings(const json &scene, const json &shot, const json &cast, double seconds) {
+  std::vector<std::string> out;
+  std::vector<std::string> names;
+  const json &placements = object_at(scene, "placements");
+  for (const std::string &who : followed(shot))
+    names.push_back(text_at(object_at(cast, text_at(object_at(placements, who.c_str()), "entry").c_str()), "name"));
+  const std::string who = joined(names);
+  V3 m0, m1;
+  if (camera_follows(shot) && follow_middle(scene, shot, action_time(shot, 0.0), m0) && follow_middle(scene, shot, action_time(shot, 1.0), m1)) {
+    if (ground_length(minus(m1, m0)) < 0.3)
+      out.push_back("The camera follows " + who + ", who " + (names.size() > 1 ? "do" : "does") +
+                    " not walk in this shot: it will stand still. Give them an end (where they go), or a span of the action with the walk in it.");
+    else if (follow_how(shot) == "turn")
+      for (int i = 0; i <= 20; ++i) { // stays and turns: they must not walk into it or past it
+        V3 m;
+        follow_middle(scene, shot, action_time(shot, i / 20.0), m);
+        const V3 cam = point_of(full_camera(shot.value("camera", json()))["position"]);
+        if (ground_length(minus(m, cam)) < 1.0) {
+          out.push_back(who + " come" + (names.size() > 1 ? "" : "s") + " within 1 m of the camera at " + std::to_string(i * 5) +
+                        " % of the shot: a camera that stays and turns cannot keep them in the frame. Stand it further from the walk, or let it move with them.");
+          break;
+        }
+      }
+  }
+  // Walking and talking (Step 11 with a walk): lines that go on well after the walk ends.
+  const double lines = lines_seconds(shot_lines(scene, shot)), walk = walk_seconds(scene, shot);
+  if (lines > 0.0 && walk > 0.0 && lines > walk + 2.0)
+    out.push_back("The lines need " + one_decimal_text(lines) + " s and the walk takes " + one_decimal_text(walk) +
+                  " s: the lines go on after the walk ends, and the model may stop the people or make up more walk. Make the walk longer, or share the lines with another shot.");
+  (void)seconds;
   return out;
 }
 
@@ -1036,6 +1249,24 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
           ok = ok && l.is_string() && std::find(line_ids.begin(), line_ids.end(), l.get<std::string>()) != line_ids.end();
         if (!ok)
           add(hid + "/lines", hid, "The lines of the shot \"" + shot + "\" must be IDs of the scene's lines.", "shot.update lines: [\"lin_…\"]; null for none.");
+      }
+      if (const auto follow = h->find("follow"); follow != h->end() && !follow->is_null()) { // Step 12
+        const json who = follow->is_object() ? follow->value("who", json()) : json();
+        bool ok = who.is_array() && !who.empty();
+        for (const json &w : ok ? who : json::array()) {
+          const json &p = w.is_string() ? object_at(object_at(*s, "placements"), w.get<std::string>().c_str()) : json::object();
+          const json *entry = p.empty() ? nullptr : in_cast(p.value("entry", json()));
+          ok = ok && entry && entry->value("kind", std::string("character")) == "character";
+        }
+        if (!ok)
+          add(hid + "/follow", hid, "The camera of the shot \"" + shot + "\" follows someone who is not a person placed in the scene.",
+              "Write {\"who\": [\"plc_…\"], \"how\": \"move\"}: the people it follows (scene.get lists them); null for none.");
+        else if (follow->contains("how") && follow->value("how", json()) != "move" && follow->value("how", json()) != "turn")
+          add(hid + "/follow/how", hid, "How the camera of the shot \"" + shot + "\" follows must be \"move\" or \"turn\".",
+              "move: it goes along with them; turn: it stays where it stands and pans with them.");
+        if (h->value("camera_end", json()).is_object())
+          add(hid + "/follow", hid, "The shot \"" + shot + "\" has both a camera that follows and a camera end.",
+              "Take one away: a camera that follows ends where the walk does.");
       }
       const auto cam = h->find("camera");
       if (cam == h->end() || !cam->is_object()) {

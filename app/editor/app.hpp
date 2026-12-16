@@ -739,6 +739,7 @@ private:
   // People who talk (Step 11): a line on the ground between each speaker and the one they speak to, where they are at `t`.
   std::vector<std::array<float, 6>> talk_lines(const json &scene, double t) const;
   void draw_scene_lines(const json &scene);              // the scene form's Lines: who, the words, the tone, to whom
+  void draw_shot_follow(const json &scene, const json &shot);
   void draw_shot_lines(const json &scene, const json &shot); // the Shot panel: the lines it carries, the words, the length
   std::map<std::string, std::array<char, 512>> line_text_buf_, line_tone_buf_; // a line's fields while typed in, by line ID
   std::string line_text_active_, line_tone_active_;                            // the line whose field is being typed in

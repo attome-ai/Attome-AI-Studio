@@ -48,6 +48,11 @@ json listed_shot(const std::string &id, const json &shot, const json &scene, con
       out[key] = shot[key];
   if (gen::camera_moves(shot))
     out["move"] = gen::camera_move_words(shot, 5.0);
+  if (gen::camera_follows(shot)) { // Step 12: whom it follows, how, and the follow in words at the shot's length
+    out["follow"] = shot["follow"];
+    if (const std::string words = gen::camera_follow_words(scene, shot, cast, gen::shot_seconds(scene, shot)); !words.empty())
+      out["move"] = words;
+  }
   if (shot.value("span", json()).is_array())
     out["span"] = shot["span"];
   if (const std::string action = gen::action_words(scene, shot, cast, 5.0); !action.empty())
@@ -543,6 +548,21 @@ Result<json> Engine::Impl::scene_update(const json &params) {
     if (ops.empty())
       return world_error("Nothing to change.", "The lines are already so.");
   }
+  if (!unplaced.empty()) // a camera that follows someone taken out of the scene follows the others, or nobody (Step 12)
+    for (auto h = object_at(scene, "shots").begin(); h != object_at(scene, "shots").end(); ++h) {
+      const json f = h->value("follow", json());
+      if (!f.is_object() || !f.value("who", json()).is_array())
+        continue;
+      json kept = json::array();
+      for (const json &w : f["who"])
+        if (std::find(unplaced.begin(), unplaced.end(), w.is_string() ? w.get<std::string>() : std::string()) == unplaced.end())
+          kept.push_back(w);
+      if (kept == f["who"])
+        continue;
+      json now = f;
+      now["who"] = kept;
+      ops.push_back(kept.empty() ? json{{"op", "remove"}, {"path", h.key() + "/follow"}} : set_field(h.key(), *h, "follow", now));
+    }
   if (ops.empty())
     return world_error("Nothing to change.", "Give name, set, place, move, unplace, add_line, update_line, remove_line or move_line.");
   const std::string label = "Change the scene " + scene.value("name", id);
@@ -597,6 +617,34 @@ Result<json> Engine::Impl::shot_list(const json &params) {
   return json{{"shots", std::move(out)}};
 }
 
+// A shot's follow (Step 12) laid over the one it has: {who?: [people, by plc_ ID or cast name], how?: "move" | "turn"}.
+Result<json> follow_of(json follow, const json &scene, const json &cast, const json &given) {
+  if (!given.is_object())
+    return bad_param("follow", "must be {who: [the people it follows], how: \"move\" | \"turn\"}, or null for a camera that does not follow");
+  if (!follow.is_object())
+    follow = {{"how", "move"}};
+  if (given.contains("who")) {
+    const json list = given["who"].is_string() ? json::array({given["who"]}) : given["who"];
+    if (!list.is_array() || list.empty())
+      return bad_param("who", "must name the people the camera follows: plc_ IDs from scene.get, or names of the cast placed in the scene");
+    json who = json::array();
+    for (const json &w : list) {
+      ATM_TRY(std::string pid, person_in(scene, cast, w, "who"));
+      if (std::find(who.begin(), who.end(), pid) == who.end())
+        who.push_back(pid);
+    }
+    follow["who"] = std::move(who);
+  }
+  if (given.contains("how")) {
+    if (given["how"] != "move" && given["how"] != "turn")
+      return bad_param("how", "must be \"move\" (the camera goes along with them) or \"turn\" (it stays where it stands and pans with them)");
+    follow["how"] = given["how"];
+  }
+  if (!follow.value("who", json()).is_array())
+    return bad_param("who", "must name the people the camera follows");
+  return follow;
+}
+
   // shot.get {project, shot, scene?}
 Result<json> Engine::Impl::shot_get(const json &params) {
   ATM_TRY(Project *pr, project(params));
@@ -641,6 +689,12 @@ Result<json> Engine::Impl::shot_create(const json &params) {
     if (!span_ok(params["span"]))
       return bad_param("span", "must be [from, to], 0 to 1, from before to: the part of the scene's action the shot shows");
     value["span"] = params["span"];
+  }
+  if (params.contains("follow") && !params["follow"].is_null()) {
+    if (value.contains("camera_end"))
+      return world_error("A camera that follows someone has no camera end.", "Give follow or camera_end, not both: a camera that follows ends where the walk does.");
+    ATM_TRY(json follow, follow_of(json(), scenes[sid], object_at(pr->doc.root(), "cast"), params["follow"]));
+    value["follow"] = std::move(follow);
   }
   if (params.contains("prompt")) {
     if (!params["prompt"].is_string())
@@ -701,9 +755,24 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       if (shot.contains("camera_end"))
         ops.push_back({{"op", "remove"}, {"path", ref.shot + "/camera_end"}});
     } else {
+      if (params.contains("follow") && !params["follow"].is_null())
+        return world_error("A camera that follows someone has no camera end.", "Give follow or camera_end, not both: a camera that follows ends where the walk does.");
       json base = shot.value("camera_end", json()).is_object() ? shot["camera_end"] : gen::camera_at(shot, 0.0);
       ATM_TRY(json end, camera_of(std::move(base), params["camera_end"]));
       ops.push_back(set_field(ref.shot, shot, "camera_end", std::move(end)));
+      if (shot.contains("follow")) // one or the other: a camera end takes the follow away
+        ops.push_back({{"op", "remove"}, {"path", ref.shot + "/follow"}});
+    }
+  }
+  if (params.contains("follow")) { // Step 12: whom the camera follows, and how; null: nobody
+    if (params["follow"].is_null()) {
+      if (shot.contains("follow"))
+        ops.push_back({{"op", "remove"}, {"path", ref.shot + "/follow"}});
+    } else {
+      ATM_TRY(json follow, follow_of(shot.value("follow", json()), scenes[ref.scene], object_at(pr->doc.root(), "cast"), params["follow"]));
+      ops.push_back(set_field(ref.shot, shot, "follow", std::move(follow)));
+      if (shot.contains("camera_end") && !params.contains("camera_end")) // one or the other: a follow takes the camera end away
+        ops.push_back({{"op", "remove"}, {"path", ref.shot + "/camera_end"}});
     }
   }
   if (params.contains("span")) { // the part of the scene's action the shot shows; null: all of it
@@ -741,7 +810,7 @@ Result<json> Engine::Impl::shot_update(const json &params) {
       ops.push_back(clip_gain_op(clip, *c->node, params["sound"] == "model" ? 0.0 : -96.0));
   }
   if (ops.empty())
-    return world_error("Nothing to change.", "Give name, camera, camera_end, span, prompt, lines or sound.");
+    return world_error("Nothing to change.", "Give name, camera, camera_end, follow, span, prompt, lines or sound.");
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)},
                                        {"patch", {{"ops", std::move(ops)}, {"label", "Change the shot " + shot.value("name", ref.shot)}}}}));
   const json &now = object_at(object_at(pr->doc.root(), "scenes")[ref.scene], "shots")[ref.shot];

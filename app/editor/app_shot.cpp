@@ -692,7 +692,7 @@ void App::draw_shot_view() {
     ImGui::End();
     return;
   }
-  const bool moves = atm::gen::camera_moves(shot);
+  const bool moves = atm::gen::camera_moves(shot) || atm::gen::camera_follows(shot); // a follow (Step 12) moves it too
   if (shot_move_play_from_ >= 0.0) { // Play: the move in five seconds, then back to the end that is edited
     const double t = (ImGui::GetTime() - shot_move_play_from_) / 5.0;
     shot_move_t_ = float(std::min(1.0, t));
@@ -701,7 +701,7 @@ void App::draw_shot_view() {
       shot_move_t_ = shot_cam_end_ ? 1.0f : 0.0f;
     }
   }
-  const json camera = atm::gen::camera_at(shot, moves ? shot_move_t_ : 0.0);
+  const json camera = atm::gen::camera_at(scene, shot, moves ? shot_move_t_ : 0.0);
   const bool at_edited_end = !moves || shot_move_t_ == (shot_cam_end_ ? 1.0f : 0.0f);
   const double lens = shot_lens_active_ && at_edited_end ? double(shot_lens_edit_) : camera.value("lens_mm", 35.0);
   const float aspect = float(std::max(1, canvas_w_)) / float(std::max(1, canvas_h_));
@@ -711,6 +711,11 @@ void App::draw_shot_view() {
     // The people where the shot's point of the action has them (the slider); in the free view the other end of each walk, faint.
     std::vector<std::array<float, 6>> paths;
     scene_view_->set_items(scene_items(scene, without, atm::gen::action_time(shot, shot_move_t_), !shot_camera_view_, &paths));
+    if (!shot_camera_view_ && moves) // the camera's path in the free view: its move or its follow, at its own height (Step 12)
+      for (int i = 0; i < 16; ++i) {
+        const json a = atm::gen::camera_at(scene, shot, i / 16.0)["position"], b = atm::gen::camera_at(scene, shot, (i + 1) / 16.0)["position"];
+        paths.push_back({a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), b[0].get<float>(), b[1].get<float>(), b[2].get<float>()});
+      }
     scene_view_->set_paths(std::move(paths));
     // The line between the two who talk (Step 11): amber when the cut from the shot before crosses it.
     bool crossed = false;
@@ -906,7 +911,11 @@ void App::draw_shot_view() {
 // and Play that show the move in the camera view.
 void App::draw_shot_move(const json &scene, const json &shot) {
   const bool acts = atm::gen::action_moves(scene, shot);
-  if (!atm::gen::camera_moves(shot)) {
+  draw_shot_follow(scene, shot);
+  if (atm::gen::camera_follows(shot)) { // a camera that follows has no end of its own: the follow's words, then the slider
+    if (!acts)
+      return;
+  } else if (!atm::gen::camera_moves(shot)) {
     if (soft_button("shot_move_add", "Add a move", ImVec2(0.0f, 28.0f)))
       pending_ = [this, start = atm::gen::camera_at(shot, 0.0)] {
         // The end, to start with: a third of the way nearer to what it looks at; then moved like the start.
@@ -960,6 +969,21 @@ void App::draw_shot_move(const json &scene, const json &shot) {
     ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::camera_move_words(shot, 5.0).c_str());
     ui_mark("shot_move_words");
   }
+  if (atm::gen::camera_follows(shot)) {
+    const double seconds = atm::gen::shot_seconds(scene, shot);
+    const std::string words = atm::gen::camera_follow_words(scene, shot, object_in(doc_, "cast"), seconds);
+    if (!words.empty()) {
+      ImGui::TextColored(hexv(look::fg2), "%s", words.c_str());
+      ui_mark("shot_follow_words");
+    }
+    bool first = true;
+    for (const std::string &warn : atm::gen::follow_warnings(scene, shot, object_in(doc_, "cast"), seconds)) {
+      ImGui::TextColored(hexv(look::accent2), "%s", warn.c_str());
+      if (first)
+        ui_mark("shot_follow_warning");
+      first = false;
+    }
+  }
   if (acts) { // the people's part of the scene's action in this shot (World: Add where they go)
     ImGui::TextColored(hexv(look::fg2), "%s", atm::gen::action_words(scene, shot, object_in(doc_, "cast"), 5.0).c_str());
     ui_mark("shot_action_words");
@@ -983,6 +1007,80 @@ void App::draw_shot_move(const json &scene, const json &shot) {
   if (cam)
     ImGui::TextColored(hexv(look::fg3), "Editing the %s of the move", shot_cam_end_ ? "end" : "start");
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
+}
+
+// A camera that follows people who walk (Step 12): "Follow" (nobody, or the people placed: a tick each), then whether it moves with
+// them or stays and turns. A follow takes a camera end away (the engine does), so the two never meet.
+void App::draw_shot_follow(const json &scene, const json &shot) {
+  const json &cast = object_in(doc_, "cast"), &placements = object_in(scene, "placements");
+  std::vector<std::pair<std::string, std::string>> people; // placement, name
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    const json &entry = object_in(cast, p->value("entry", std::string()).c_str());
+    if (entry.value("kind", std::string("character")) == "character" && !entry.empty())
+      people.emplace_back(p.key(), entry.value("name", p.key()));
+  }
+  if (people.empty())
+    return;
+  const json follow = shot.value("follow", json());
+  std::vector<std::string> who;
+  if (follow.is_object() && follow.value("who", json()).is_array())
+    for (const json &w : follow["who"])
+      if (w.is_string())
+        who.push_back(w.get<std::string>());
+  std::string label;
+  for (const auto &[pid, name] : people)
+    if (std::find(who.begin(), who.end(), pid) != who.end())
+      label += (label.empty() ? "" : ", ") + name;
+  const auto update = [this](json value, std::string said) {
+    pending_ = [this, value = std::move(value), said = std::move(said)] {
+      json done;
+      if (rpc("shot.update", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}, {"follow", value}}, done)) {
+        refresh();
+        shot_cam_end_ = false;
+        say(said, false, true);
+      }
+    };
+  };
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg3), "Follow");
+  ImGui::SameLine(0.0f, 8.0f);
+  ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x));
+  if (ImGui::BeginCombo("##shot_follow", label.empty() ? "Nobody" : label.c_str())) {
+    if (ImGui::Selectable("Nobody", who.empty()) && !who.empty())
+      update(nullptr, "The camera no longer follows anyone. Ctrl+Z brings it back.");
+    for (const auto &[pid, name] : people) {
+      bool on = std::find(who.begin(), who.end(), pid) != who.end();
+      if (ImGui::Checkbox(name.c_str(), &on)) {
+        json now = json::array();
+        for (const auto &[other, unused] : people)
+          if (other == pid ? on : std::find(who.begin(), who.end(), other) != who.end())
+            now.push_back(other);
+        if (now.empty())
+          update(nullptr, "The camera no longer follows anyone. Ctrl+Z brings it back.");
+        else
+          update({{"who", now}}, atm::gen::camera_moves(shot) ? "The camera follows " + name + " now, in place of its move. Ctrl+Z brings the move back."
+                                                               : "The camera follows " + name + " now: it goes with the walk.");
+      }
+      ui_mark("shot_follow_pick:" + name);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("shot_follow");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The camera goes with people who walk in the shot (give them where they go in World)");
+  if (!who.empty()) {
+    const bool turns = follow.value("how", std::string("move")) == "turn";
+    if (soft_button("shot_follow_move", "Moves with them", ImVec2(0.0f, 28.0f), true, !turns) && turns)
+      update({{"how", "move"}}, "The camera moves with them, keeping its distance.");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The camera goes along with them: beside, ahead or behind, as it stands at the start");
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button("shot_follow_turn", "Stays and turns", ImVec2(0.0f, 28.0f), true, turns) && !turns)
+      update({{"how", "turn"}}, "The camera stays where it stands and pans with them.");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The camera stays where it stands and turns to keep them in the frame");
+  }
+  ImGui::Dummy(ImVec2(0.0f, 2.0f));
 }
 
 // The lines this shot carries (Step 11): a box for each line of the scene; then who speaks to whom in it as the 3D has them, what will
@@ -1035,7 +1133,8 @@ void App::draw_shot_lines(const json &scene, const json &shot) {
       if (std::exchange(first, false))
         ui_mark("shot_line_warning");
     }
-    ImGui::TextColored(hexv(look::fg3), "Made %.1f s long, as the lines need", atm::gen::lines_seconds(atm::gen::shot_lines(scene, shot)));
+    const double need = atm::gen::lines_seconds(atm::gen::shot_lines(scene, shot)), made = atm::gen::shot_seconds(scene, shot);
+    ImGui::TextColored(hexv(look::fg3), made > need ? "Made %.1f s long, as the walk needs" : "Made %.1f s long, as the lines need", made);
     ui_mark("shot_line_seconds");
   }
   ImGui::PopTextWrapPos();

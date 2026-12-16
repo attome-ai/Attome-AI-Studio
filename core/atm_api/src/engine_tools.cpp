@@ -768,7 +768,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
        "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"},
-       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get"}},"required":["project","scene"]})",
+       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get"},"follow":{"type":["object","null"],"properties":{"who":{"type":"array","items":{"type":"string"},"description":"The people it follows: plc_ IDs from scene.get, or cast names placed in the scene"},"how":{"type":"string","enum":["move","turn"],"description":"move (default): the camera goes along with them, keeping its place to them; turn: it stays where it stands and pans with them"}},"description":"A camera that follows people who walk (their ends, scene.update); null: none. A shot has follow or camera_end, not both: one given takes the other away"}},"required":["project","scene"]})",
      &Impl::shot_create},
     {"shot.update", "world", true,
      "Change a shot: name, prompt (what happens in it), camera (the parts given are laid over the camera it has), or sound (none, model or made; "
@@ -776,13 +776,13 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "end it has, or the start for a new one; null: a still camera); the path is straight, or an arc round the target when the target "
      "stays and so does the distance to it. span: [from, to], the part of the scene's action (its people's ends, scene.update) the shot "
      "shows; null: all of it. lines: the scene's lines it carries (IDs; null for none): its sound is then model unless set, and "
-     "line_seconds the length they need. shot.get answers move and action: the camera's move and the action in the shot, in words.",
+     "line_seconds the length they need. follow: a camera that goes with people who walk. shot.get answers move and action, in words.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"sound":{"type":"string","enum":["none","model","made"]},
        "camera":{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},
        "camera_end":{"type":["object","null"],"properties":{"position":{"type":"array","items":{"type":"number"}},"target":{"type":"array","items":{"type":"number"}},
          "lens_mm":{"type":"number","minimum":4,"maximum":1200}}},"span":{"type":["array","null"],"items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[from, to]: the part of the scene's action the shot shows; default all of it"},
-       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get; null for none"}},"required":["project","shot"]})",
+       "lines":{"type":["array","null"],"items":{"type":"string"},"description":"IDs of the scene's lines this shot carries, from scene.get; null for none"},"follow":{"type":["object","null"],"properties":{"who":{"type":"array","items":{"type":"string"},"description":"The people it follows: plc_ IDs from scene.get, or cast names placed in the scene"},"how":{"type":"string","enum":["move","turn"],"description":"move (default): the camera goes along with them, keeping its place to them; turn: it stays where it stands and pans with them"}},"description":"A camera that follows people who walk (their ends, scene.update); null: none. A shot has follow or camera_end, not both: one given takes the other away"}},"required":["project","shot"]})",
      &Impl::shot_update},
     {"shot.delete", "world", true, "Take a shot out of its scene.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"}},"required":["project","shot"]})",

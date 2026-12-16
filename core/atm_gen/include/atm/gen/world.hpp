@@ -121,6 +121,25 @@ std::vector<std::string> line_warnings(const json &scene, const json &shot, cons
 // there are enough shots; {shot ID: [line IDs]} for every shot (an empty list for a shot that gets none).
 json split_lines(const json &scene);
 
+// A camera that follows someone (Step 12). A shot may have `follow`: {who: [placement IDs], how: "move" | "turn"}. "move" (the
+// default): the camera keeps its place relative to the middle of them, carried along their walk (its target too). "turn": it stays
+// where it stands and turns on the ground so they keep their place across the frame (a pan to follow). A shot with follow has no
+// camera_end. Where the camera is at `t` of the shot, the follow included (else as camera_at(shot, t)):
+json camera_at(const json &scene, const json &shot, double t);
+bool camera_follows(const json &shot);
+// The follow in the words of film, for a prompt: "The camera tracks alongside Mara, keeping the same distance." By where the camera
+// starts from the walk's way: ahead (within 50 degrees) "moves backwards ahead of ..., leading the walk", behind "follows behind",
+// else "tracks alongside"; "turn": "stays in place and pans to follow"; "as they walk side by side" for two who keep within 1.5 m;
+// "slowly" under 0.8 m/s. Empty when nobody followed walks in the shot.
+std::string camera_follow_words(const json &scene, const json &shot, const json &cast, double seconds);
+// How long the shot's part of the action takes at its own pace (the longest of the people's: a walk at 1.2 m/s, a turn 0.6 s, a pose 1 s).
+double walk_seconds(const json &scene, const json &shot);
+// The length shot.generate gives a shot when none is asked: 5 s; with lines, the longer of the lines and the walk (Step 12 c).
+double shot_seconds(const json &scene, const json &shot);
+// What will not work in the follow and the walk-and-talk, in words for the user: following people who do not walk in the shot, a
+// camera that stays and turns with someone who comes within 1 m of it, lines that need more than 2 s longer than the walk.
+std::vector<std::string> follow_warnings(const json &scene, const json &shot, const json &cast, double seconds);
+
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);
 

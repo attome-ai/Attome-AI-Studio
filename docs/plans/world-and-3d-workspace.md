@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -922,6 +922,99 @@ Not in this step:
   too small at draft size to judge.
 - 11f: [world] test (91 checks); `ux_shot_lines.ps1`.
 - Not done: the editor does not offer new_clip (shot.generate does); a line's language has no field in the form (the Tool takes it).
+
+## Step 12: a camera that follows someone (designed 2026-12-15, built 2026-12-16)
+
+Steps 9 and 10 gave a camera that moves and people who walk, but each on its own: a camera that should stay with a walking person
+has to be keyed by hand, and gets it wrong as soon as the walk changes. In film the camera is often tied to the person: it tracks
+beside them, leads them, follows behind, or stays put and pans with them. The 3D knows the walk, so the camera can be worked out
+from it, and the words can say it in the terms a video model knows. With Step 11 it gives the walk-and-talk.
+
+### 12a: the data
+- A shot may have `follow`: {who: [placements] (one person, or two or more walking together: the camera follows the middle of
+  them), how: "move" | "turn"}. "move": the camera keeps where it is relative to them (its start offset from them is carried along
+  the walk; the target goes with them too). "turn": the camera stays where it stands and turns to keep them where they are in the
+  frame (a pan to follow). null takes it away.
+- A shot with `follow` has no `camera_end` (one or the other; checked, and the editor swaps them). The lens stays.
+- `gen::camera_at` takes the scene: `camera_at(scene, shot, t)`. With follow it uses `placement_at` over the shot's span; without it,
+  as today. The 14 callers change with it. The layout hash includes follow (and the people's walks already).
+- Checked: who are people placed in the scene; a follow of someone who does not move is allowed but warned ("Mara does not move in
+  this shot; the camera will stand still").
+
+### 12b: the words
+- From the camera's offset to the walk's direction at the start:
+  - offset behind them (within 50 degrees of where they walk from): "the camera follows behind Mara as she walks";
+  - in front: "the camera leads Mara, moving backwards ahead of her as she walks towards it";
+  - beside: "the camera tracks alongside Mara as she walks, keeping her in frame";
+  - "turn": "the camera stays in place and pans to follow Mara as she walks".
+- The speed of the camera is the walk's speed ("slowly" under 0.8 m/s, as Step 10). They go where Step 9's move words go, after
+  the action, followed by "At the start: ... At the end: ..." framing as today (so the framing should stay the same for "move").
+- Two or more: "the camera leads Mara and Ren as they walk side by side" (side by side when they keep within 1.5 m of each other).
+- A follow that would have to move faster than 3 m/s, or whose person leaves the frame at some point (the "turn" kind when they walk
+  past it), is warned ("Mara leaves the frame at 70 %").
+
+### 12c: walk and talk (Step 11 with a follow)
+- A shot with both lines and a walk: its length is the longer of the lines (`lines_seconds`) and the walk over its span. A warning
+  when the lines need more than 2 s longer than the walk ("the lines go on after the walk ends: make the walk longer, or split
+  the lines"), since the model then stops the people or invents more walk.
+- The dialogue prompt's action already holds the walk (Step 11 puts the poses and action before the talk); the follow words go in
+  the camera part. The talk words stay the same ("looks at Ren and speaks to them" while they walk).
+
+### 12d: the editor
+- Shot panel, Camera: "Follow" (Nobody, or the people placed; several can be ticked) and "Moves with them" / "Stays and turns". The
+  Start / End switch goes grey while a follow is on (its end is the walk's end). The follow in words under it, and the warnings.
+- The free view draws the camera's path as a line on the ground (Step 9 left this out), for a move and for a follow; the slider
+  plays both with the people.
+- The Shots list shows a follow as a small arrow with a dot (like the move arrow).
+
+### 12e: the lab (ComfyUI, no download)
+- The pier: Mara walks 5 m along the pier at 1.1 m/s, lamp to bench. Four follows of the same walk, 2 seeds each: track alongside
+  (35 mm, 3 m to her side), lead (28 mm, 3 m ahead), follow behind (28 mm), stay and turn (40 mm, from the lamp). Then the
+  walk-and-talk: Mara and Tomas walk side by side, led by the camera, with two short lines. About 10 videos of 5-7 s (about 25 min).
+- Questions:
+  - Does the camera go with her (her height in the frame at the start and the end, from the frames)?
+  - Does it end on the framing of the end guides?
+  - Does the background slide the right way (alongside) or grow / shrink (lead / behind)?
+  - Walking and talking: the lines word for word, the right mouth, do they keep walking until the end?
+
+### 12f: tests
+- [world]: follow kept and checked; camera_at with follow at a few t for "move" and "turn" and for two people; the words for each of
+  the four kinds and for two; the warnings (no move, too fast, leaves the frame, lines longer than the walk); the length of a
+  walk-and-talk; camera_end and follow not both; the layout hash; Undo.
+- UI: `ux_shot_follow.ps1`: a walk, Follow on in a shot, the words, the slider, the path line in the free view, switch to "Stays and
+  turns", Ctrl+Z. The Step 9 / 10 / 11 tests again (camera_at changed).
+
+Not in this step: a camera that follows a moving thing (a car, a ball); a follow with its own extra move (follow and crane up at
+once); handheld shake; following along a path through several points (walks are still straight, Step 10).
+
+### As built (2026-12-16)
+- 12a: a shot's `follow` {who: [placements], how: "move" | "turn"} (shot.create / shot.update; who by plc_ ID or cast name; null takes
+  it away). One or the other: a follow given takes the shot's camera_end away, a camera_end given takes the follow away (shot.create
+  with both is refused). Checked by G_WORLD (people placed, how, not both). In the layout hash. Unplacing a person takes them out of
+  every follow (the follow goes when nobody is left).
+- 12a, the path: `gen::camera_at(scene, shot, t)` beside the old `camera_at(shot, t)` (not a change of the 14 callers as designed: at
+  t = 0 a follow is the camera itself, so only the callers that draw a point of the shot changed: shot.render, the Shot panel's view
+  and its path). "move": the start's offset from the middle of the people carried along their walk (the target too); "turn": the
+  camera stays and turns on the ground by the angle the middle of them turns round it.
+- 12b: `gen::camera_follow_words` as designed (ahead within 50 degrees "moves backwards ahead of ..., leading the walk and keeping the
+  same distance", behind "follows behind", else "tracks alongside", "stays in place and pans to follow"; "as they walk side by side"
+  for two within 1.5 m all the way; "slowly" under 0.8 m/s). It takes the place of the move's words in the prompt (and in the
+  dialogue prompt's camera). Found before the lab: "Mara walks." alone was too thin, so a walk followed by a camera that moves says
+  its way as the camera sees it ("walks towards the camera", "away from the camera", "to the right" / "to the left", never "across the
+  frame"); people who only walk the same way are said together ("Mara and Tomas walk towards the camera.").
+- `gen::follow_warnings`: following people who do not walk in the shot; a camera that stays and turns with someone who comes within
+  1 m of it. The designed "faster than 3 m/s" is not separate: the walk's own rushed warning (Step 10) says it.
+- 12c: `gen::walk_seconds`, `gen::shot_seconds` (5 s; with lines the longer of the lines and the walk), used by shot.generate,
+  scene.generate and the Shot panel ("Made 5.0 s long, as the walk needs"); the warning when the lines need over 2 s more than the walk.
+- 12d: Shot panel, Camera: Follow (Nobody, or a tick for each person placed; the list stays open for more ticks), "Moves with them" /
+  "Stays and turns", the follow in words and its warnings, then the slider and Play (the camera goes with the people). The free view
+  draws the selected shot's camera path (a move or a follow) as a line at the camera's height (Step 9's missing path line). The Shots
+  list's arrow already marks it (a follow has a walk); no separate mark.
+- 12e (FILM_LAB 65): the camera follows as planned in 10 of 10 (alongside, lead, behind, pan, walk and talk); the walk-and-talk says
+  every word (2 of 2) and keeps walking to the end.
+- 12f: [world] test (72 checks and more for the joined walk words); `ux_shot_follow.ps1` (a camera end replaced by a follow, words,
+  slider, free view path, Stays and turns, Nobody, Ctrl+Z).
+- Not done: a follow mark on the free view's camera other than the path; following a thing.
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

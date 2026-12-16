@@ -1022,6 +1022,156 @@ TEST_CASE("world: people who talk: the scene's lines, the ones a shot carries, t
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("world: a camera that follows someone: its path, the words, the warnings, walking and talking (Step 12)", "[world][gpu][gen]") {
+  using atm::gen::camera_at;
+  using atm::gen::camera_follow_words;
+  // Mara walks 6 m along +x (5 s at 1.2 m/s); Ana stands still.
+  const json cast = {{"chr_mara", {{"name", "Mara"}, {"kind", "character"}}},
+                     {"chr_ren", {{"name", "Ren"}, {"kind", "character"}}},
+                     {"chr_ana", {{"name", "Ana"}, {"kind", "character"}}},
+                     {"chr_bench", {{"name", "Bench"}, {"kind", "prop"}}}};
+  json scene = {{"name", "Pier"},
+                {"placements", {{"plc_mara", {{"entry", "chr_mara"}, {"position", {-3, 0, 0}}, {"turn", 90}, {"end", {{"position", {3, 0, 0}}}}}},
+                                {"plc_ana", {{"entry", "chr_ana"}, {"position", {0, 0, -4}}}},
+                                {"plc_bench", {{"entry", "chr_bench"}, {"position", {0, 0, -6}}}}}}};
+  const auto shot_of = [](json position, json target, json follow) {
+    return json{{"camera", {{"position", position}, {"target", target}, {"lens_mm", 35}}}, {"follow", follow}};
+  };
+  const json mara = {{"who", {"plc_mara"}}, {"how", "move"}};
+  // Alongside: the camera 3 m to her side goes with her, its target too.
+  const json side = shot_of({-3, 1.5, 3}, {-3, 1.2, 0}, mara);
+  CHECK(atm::gen::camera_follows(side));
+  CHECK(camera_at(scene, side, 0.0)["position"] == json::array({-3.0, 1.5, 3.0}));
+  CHECK(camera_at(scene, side, 0.5)["position"] == json::array({0.0, 1.5, 3.0}));
+  CHECK(camera_at(scene, side, 1.0)["position"] == json::array({3.0, 1.5, 3.0}));
+  CHECK(camera_at(scene, side, 1.0)["target"] == json::array({3.0, 1.2, 0.0}));
+  CHECK(camera_at(side, 1.0)["position"] == json::array({-3.0, 1.5, 3.0})); // without the scene: the camera as it is
+  CHECK(camera_follow_words(scene, side, cast, 5.0) == "The camera tracks alongside Mara, keeping the same distance.");
+  CHECK(camera_follow_words(scene, side, cast, 10.0) == "The camera slowly tracks alongside Mara, keeping the same distance.");
+  // Ahead of her, and behind.
+  CHECK(camera_follow_words(scene, shot_of({0, 1.5, 0}, {-3, 1.2, 0}, mara), cast, 5.0) ==
+        "The camera moves backwards ahead of Mara, leading the walk and keeping the same distance.");
+  CHECK(camera_follow_words(scene, shot_of({-6, 1.6, 0}, {-3, 1.2, 0}, mara), cast, 5.0) == "The camera follows behind Mara, keeping the same distance.");
+  // Stays and turns: where it stands stays, what it looks at turns with her.
+  const json pan = shot_of({0, 1.5, 4}, {-3, 1.2, 0}, {{"who", {"plc_mara"}}, {"how", "turn"}});
+  CHECK(camera_at(scene, pan, 1.0)["position"] == json::array({0.0, 1.5, 4.0}));
+  const json pan_end = camera_at(scene, pan, 1.0)["target"];
+  CHECK(std::abs(pan_end[0].get<double>() - 3.0) < 0.01);
+  CHECK(std::abs(pan_end[2].get<double>() - 0.0) < 0.01);
+  CHECK(camera_follow_words(scene, pan, cast, 5.0) == "The camera stays in place and pans to follow Mara.");
+  // The walk as the camera that goes with her sees it (not "across the frame": she stays in it); across the frame for a camera that stays.
+  CHECK(atm::gen::action_words(scene, side, cast, 5.0) == "Mara walks to the right.");
+  CHECK(atm::gen::action_words(scene, pan, cast, 5.0).find("Mara walks across the frame") == 0);
+  // Two side by side.
+  json two_scene = scene;
+  two_scene["placements"]["plc_ren"] = {{"entry", "chr_ren"}, {"position", {-3, 0, 1}}, {"turn", 90}, {"end", {{"position", {3, 0, 1}}}}};
+  const json two = shot_of({0, 1.5, 0.5}, {-3, 1.2, 0.5}, {{"who", {"plc_mara", "plc_ren"}}});
+  CHECK(atm::gen::action_words(two_scene, two, cast, 5.0) == "Mara and Ren walk towards the camera.");
+  CHECK(camera_follow_words(two_scene, two, cast, 5.0) ==
+        "The camera moves backwards ahead of Mara and Ren as they walk side by side, leading the walk and keeping the same distance.");
+  // The warnings: following someone who does not walk; a camera that stays while she walks past it; walking and talking.
+  CHECK(atm::gen::follow_warnings(scene, side, cast, 5.0).empty());
+  const auto still = atm::gen::follow_warnings(scene, shot_of({0, 1.5, 3}, {0, 1.2, -4}, {{"who", {"plc_ana"}}}), cast, 5.0);
+  REQUIRE(still.size() == 1);
+  CHECK(still[0].find("Ana, who does not walk") != std::string::npos);
+  CHECK(camera_follow_words(scene, shot_of({0, 1.5, 3}, {0, 1.2, -4}, {{"who", {"plc_ana"}}}), cast, 5.0).empty());
+  const auto past = atm::gen::follow_warnings(scene, shot_of({0, 1.5, 0.5}, {-3, 1.2, 0}, {{"who", {"plc_mara"}}, {"how", "turn"}}), cast, 5.0);
+  REQUIRE(past.size() == 1);
+  CHECK(past[0].find("within 1 m of the camera") != std::string::npos);
+  CHECK(std::abs(atm::gen::walk_seconds(scene, side) - 5.0) < 1e-6);
+  CHECK(atm::gen::shot_seconds(scene, side) == 5.0); // no lines: the default
+  scene["lines"] = json::array({{{"id", "lin_1"}, {"who", "plc_mara"}, {"text", "Yes."}}});
+  json talking = side;
+  talking["lines"] = {"lin_1"};
+  CHECK(atm::gen::shot_seconds(scene, talking) == 5.0); // the walk is longer than the line (4 s)
+  CHECK(atm::gen::follow_warnings(scene, talking, cast, 5.0).empty());
+  scene["lines"][0]["text"] = "I kept thinking about the last time we stood here, and how nothing about this place has changed since then, not one board.";
+  CHECK(atm::gen::shot_seconds(scene, talking) > 9.0); // the lines are longer
+  const auto long_lines = atm::gen::follow_warnings(scene, talking, cast, 10.0);
+  REQUIRE(long_lines.size() == 1);
+  CHECK(long_lines[0].find("the lines go on after the walk ends") != std::string::npos);
+  // The checks: a follow of something that is not a person, a follow and a camera end both.
+  std::vector<atm::gen::Problem> problems;
+  json bad = {{"scn_1", {{"name", "Pier"}, {"placements", scene["placements"]},
+                         {"shots", {{"sht_1", {{"name", "A"}, {"camera", side["camera"]}, {"follow", {{"who", {"plc_bench"}}}}}},
+                                    {"sht_2", {{"name", "B"}, {"camera", side["camera"]}, {"follow", mara}, {"camera_end", side["camera"]}}},
+                                    {"sht_3", {{"name", "C"}, {"camera", side["camera"]}, {"follow", {{"who", {"plc_mara"}}, {"how", "spin"}}}}}}}}}};
+  atm::gen::check_world(bad, cast, problems);
+  REQUIRE(problems.size() == 3);
+  CHECK(problems[0].path == "sht_1/follow");
+  CHECK(problems[1].path == "sht_2/follow");
+  CHECK(problems[2].path == "sht_3/follow/how");
+  // The layout hash: a follow makes a new first frame's layout.
+  CHECK(atm::gen::shot_layout(scene, side, cast) != atm::gen::shot_layout(scene, json{{"camera", side["camera"]}}, cast));
+
+  // The Tools.
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-follow");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mara"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Ana"}, {"description", "a woman in a green coat"}});
+  json made_scene = ok(e, "scene.create", {{"project", project}, {"name", "Pier"},
+                                           {"place", json::array({{{"entry", "Mara"}, {"position", {-3, 0, 0}}, {"turn", 90}, {"end", {{"position", {3, 0, 0}}}}},
+                                                                  {{"entry", "Ana"}, {"position", {0, 0, -4}}}})}});
+  std::string mara_id;
+  for (const json &p : made_scene["placements"])
+    if (p["name"] == "Mara")
+      mara_id = p["id"];
+  REQUIRE(!mara_id.empty());
+  json made_shot = ok(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Side"}, {"prompt", "Dusk on the pier."},
+                                         {"camera", side["camera"]}, {"follow", {{"who", {"Mara"}}}}});
+  CHECK(made_shot["follow"] == json{{"who", {mara_id}}, {"how", "move"}});
+  CHECK(made_shot["move"] == "The camera tracks alongside Mara, keeping the same distance.");
+  CHECK(made_shot["action"] == "Mara walks to the right.");
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"follow", {{"who", {"Nobody"}}}}}).rule == "E_PARAM");
+  CHECK(err(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"follow", {{"how", "spin"}}}}).rule == "E_PARAM");
+  CHECK(err(e, "shot.create", {{"project", project}, {"scene", "Pier"}, {"name", "Both"}, {"camera_end", side["camera"]}, {"follow", {{"who", {"Mara"}}}}}).rule == "G_WORLD");
+  CHECK(ok(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"follow", {{"how", "turn"}}}})["move"] == "The camera stays in place and pans to follow Mara.");
+  // A camera end takes the follow away, and a follow the camera end.
+  json ended = ok(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"camera_end", {{"position", {0, 1.5, 3}}}}});
+  CHECK_FALSE(ended.contains("follow"));
+  CHECK(ended.contains("camera_end"));
+  json followed = ok(e, "shot.update", {{"project", project}, {"shot", "Side"}, {"follow", {{"who", {mara_id}}, {"how", "move"}}}});
+  CHECK(followed.contains("follow"));
+  CHECK_FALSE(followed.contains("camera_end"));
+  // shot.generate: the follow said as the camera's move, the walk without the camera's direction.
+  const json made = ok(e, "shot.generate", {{"project", project}, {"shot", "Side"}, {"run", false}, {"model", "attome-mock"}});
+  const std::string words = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"]["media_ref"]["inputs"]["prompt"];
+  CHECK(words.find("Dusk on the pier. Mara walks to the right. The camera tracks alongside Mara, keeping the same distance.") == 0);
+  // The guides: she keeps her place across the frame from the start to the end.
+  auto start = e.call("shot.render", {{"project", project}, {"shot", "Side"}});
+  if (start || start.error().code != atm::ErrorCode::WorkerUnavailable) {
+    REQUIRE(start);
+    const json end = ok(e, "shot.render", {{"project", project}, {"shot", "Side"}, {"at", "end"}});
+    const auto box_of = [&](const json &guides) {
+      for (const json &p : guides["placements"])
+        if (p["placement"] == mara_id)
+          return p["box"];
+      return json();
+    };
+    REQUIRE(box_of(*start).is_array());
+    REQUIRE(box_of(end).is_array());
+    CHECK(std::abs(box_of(end)[0].get<double>() - box_of(*start)[0].get<double>()) < 0.1);
+  } else
+    WARN("no GPU raster here: " << start.error().message);
+  // Unplacing her takes her out of the follow (it follows nobody then); Undo brings it back.
+  ok(e, "scene.update", {{"project", project}, {"scene", "Pier"}, {"unplace", json::array({mara_id})}});
+  CHECK_FALSE(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}}).contains("follow"));
+  ok(e, "project.undo", {{"project", project}});
+  CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}}).contains("follow"));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
   World w;
   // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.
