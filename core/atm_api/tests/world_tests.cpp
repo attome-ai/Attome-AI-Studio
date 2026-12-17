@@ -820,7 +820,15 @@ TEST_CASE("world: people who move in a shot: the scene's action, a shot's part o
   CHECK(words.find("At the start: {Mio}") != std::string::npos);
   CHECK(words.find("At the end: {Mio}") != std::string::npos);
   const json quick = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"seconds", 1}, {"run", false}, {"model", "attome-mock"}});
-  CHECK(quick["warnings"].size() == 2);
+  // The action's two warnings; the others are the first frame's (Step 14: the mock's frame is the guide itself, all of it unpainted;
+  // nothing behind Mio on the bare pier).
+  size_t action_warned = 0;
+  for (const json &warn : quick["warnings"]) {
+    const std::string text = warn;
+    if (text.rfind("Nothing is behind", 0) != 0 && text.rfind("Part of the first frame", 0) != 0 && text.rfind("The first frame's layout", 0) != 0)
+      ++action_warned;
+  }
+  CHECK(action_warned == 2);
   // split_action for real: the spans set in the same task as what is made (one Undo takes it all).
   ok(e, "scene.generate", {{"project", project}, {"scene", "Pier"}, {"split_action", true}, {"model", "attome-mock"}, {"seconds", 1}});
   CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}})["span"] == json::array({0.5, 1.0}));
@@ -1385,6 +1393,144 @@ TEST_CASE("world: paths through points and things in hand: where they are, the w
   for (const json &p : after["placements"])
     if (p["id"] == id["Mara"])
       CHECK(p["holds"] == id["Bag"]);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("world: a first frame that keeps the room: the areas, floor lines and shadows, the checks, the length of a shot (Step 14)", "[world][gpu][gen]") {
+  // How long a shot is without lines: its part of the action at its own pace, 3 to 15 s; 5 s when nobody moves.
+  const json still = {{"placements", {{"plc_mara", {{"entry", "chr_mara"}, {"position", {0, 0, 0}}}}}}};
+  const json shot = {{"camera", {{"position", {0, 1.6, -8}}, {"target", {0, 1.2, 0}}}}};
+  CHECK(atm::gen::shot_seconds(still, shot) == 5.0);
+  json walk = still;
+  walk["placements"]["plc_mara"]["end"] = {{"position", {6, 0, 0}}};
+  const double natural = atm::gen::walk_seconds(walk, shot);
+  CHECK(atm::gen::shot_seconds(walk, shot) == std::max(3.0, std::ceil(natural * 2.0 - 1e-9) / 2.0));
+  walk["placements"]["plc_mara"]["end"] = {{"position", {1, 0, 0}}};
+  CHECK(atm::gen::shot_seconds(walk, shot) == 3.0); // a short walk: at least 3 s
+  walk["placements"]["plc_mara"]["end"] = {{"position", {40, 0, 0}}};
+  CHECK(atm::gen::shot_seconds(walk, shot) == 15.0); // a long one: the models' longest
+
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-room");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mara"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Table"}, {"kind", "prop"}, {"description", "a wooden table"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Kitchen"}, {"kind", "location"}, {"description", "a kitchen"}});
+  ok(e, "character.update", {{"project", project}, {"character", "Kitchen"}, {"stand_in", {{"shape", "room"}, {"size_m", {9, 2.8, 5}}}}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Room"},
+                         {"place", json::array({{{"entry", "Mara"}, {"position", {1, 0, 0}}}, {{"entry", "Table"}, {"position", {-1, 0, 0}}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Room"}, {"name", "Wide"}, {"prompt", "A kitchen."},
+                        {"camera", {{"position", {0, 1.6, 6}}, {"target", {0, 1.0, 0}}, {"lens_mm", 28}}}});
+  // gen.image takes a strength per area only with a start picture, and not with one strength as well.
+  CHECK(err(e, "gen.image", {{"prompt", "x"}, {"strength_map", project}, {"output", (dir / "x.png").string()}}).rule == "E_PARAM");
+
+  auto drawn = e.call("shot.render", {{"project", project}, {"shot", "Wide"}});
+  if (!drawn && drawn.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("No graphics card that draws here: the guides are not checked.");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    return;
+  }
+  REQUIRE(drawn);
+  const json g = *drawn;
+  // The areas: Mara and the table dark, the sky white, the floor between.
+  const auto areas = atm::media::read_still(g["areas"].get<std::string>(), 0, 0);
+  REQUIRE(areas);
+  const auto luma = [&](double x, double y) {
+    return int(areas->nv12[size_t(y * (areas->height - 1)) * size_t(areas->width) + size_t(x * (areas->width - 1))]);
+  };
+  json mara_box;
+  for (const json &p : g["placements"])
+    if (p["name"] == "Mara")
+      mara_box = p["box"];
+  REQUIRE(mara_box.is_array());
+  CHECK(luma((mara_box[0].get<double>() + mara_box[2].get<double>()) / 2, (mara_box[1].get<double>() + mara_box[3].get<double>()) / 2) < 40);
+  CHECK(luma(0.5, 0.02) > 220);
+  CHECK(luma(0.5, 0.97) > 90);
+  CHECK(luma(0.5, 0.97) < 160);
+  // Nothing behind her: said, and how much is bare.
+  REQUIRE(g.contains("warnings"));
+  CHECK(g["warnings"][0].get<std::string>().find("Nothing is behind Mara") == 0);
+  CHECK(g["bare"].get<double>() > 0.5);
+  // Floor lines and shadows change the colour guide's floor only.
+  const auto colour_of = [&](const json &params) {
+    json p = params;
+    p["project"] = project;
+    p["shot"] = "Wide";
+    const json r = ok(e, "shot.render", p);
+    const auto still_pic = atm::media::read_still(r["colour"].get<std::string>(), 0, 0);
+    REQUIRE(still_pic);
+    return still_pic->nv12;
+  };
+  const auto with = colour_of(json::object()), without = colour_of({{"floor_lines", false}, {"shadows", false}});
+  REQUIRE(with.size() == without.size());
+  const size_t w = areas->width, h = areas->height;
+  size_t floor_changed = 0, sky_changed = 0;
+  for (size_t y = 0; y < h; ++y)
+    for (size_t x = 0; x < w; ++x) {
+      const size_t i = y * w + x;
+      if (with[i] != without[i])
+        (y < h / 8 ? sky_changed : floor_changed)++;
+    }
+  CHECK(floor_changed > 100);
+  CHECK(sky_changed == 0);
+  // A room's stand-in as the scene's set: something behind her, no note.
+  ok(e, "scene.update", {{"project", project}, {"scene", "Room"}, {"set", "Kitchen"}});
+  const json roomed = ok(e, "shot.render", {{"project", project}, {"shot", "Wide"}});
+  CHECK(!roomed.contains("warnings"));
+  CHECK(roomed["bare"].get<double>() < g["bare"].get<double>());
+  ok(e, "scene.update", {{"project", project}, {"scene", "Room"}, {"set", nullptr}});
+
+  // A first frame: from a strength per area (asked for); the mock gives the guide back, so the check finds it all unpainted, and one more is
+  // made with the next seed (both kept).
+  const auto wait = [&](const json &started) {
+    REQUIRE(started["job_id"].is_string());
+    for (int i = 0; i < 3000; ++i) {
+      json state = ok(e, "jobs.get", {{"job_id", started["job_id"]}});
+      if (state["state"] != "running") {
+        (void)ok(e, "gen.status", {{"project", project}});
+        return state;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return json{{"state", "timeout"}};
+  };
+  json done = wait(ok(e, "shot.frame", {{"project", project}, {"shot", "Wide"}, {"seed", 7}, {"strength_map", true}}));
+  REQUIRE(done["state"] == "done");
+  json frame = done["result"]["frame"];
+  CHECK(fs::is_regular_file(u8path(frame["strength_map"].get<std::string>())));
+  CHECK(frame["checks"]["unpainted"].get<double>() > 0.5);
+  CHECK(frame["checks"]["layout"].get<double>() > 0.95); // the guide itself
+  CHECK(frame["checks"]["problems"][0].get<std::string>().find("still the guide's grey") != std::string::npos);
+  REQUIRE(frame["tried"].size() == 2);
+  CHECK(frame["tried"][1]["seed"] == 8);
+  for (const json &one : frame["tried"])
+    CHECK(fs::is_regular_file(u8path(one["path"].get<std::string>())));
+  // No retry, no map (the default): one file, one strength.
+  done = wait(ok(e, "shot.frame", {{"project", project}, {"shot", "Wide"}, {"retries", 0}}));
+  frame = done["result"]["frame"];
+  CHECK(!frame.contains("tried"));
+  CHECK(!frame.contains("strength_map"));
+  CHECK(err(e, "shot.frame", {{"project", project}, {"shot", "Wide"}, {"strength_map", true}, {"strengths", {{"sky", 1.5}}}}).rule == "E_PARAM");
+  // shot.generate says what the checks found, with the guides' note.
+  const json made = ok(e, "shot.generate", {{"project", project}, {"shot", "Wide"}, {"run", false}, {"model", "attome-mock"}});
+  bool grey_said = false, behind_said = false;
+  for (const json &warn : made.value("warnings", json::array())) {
+    grey_said = grey_said || warn.get<std::string>().find("still the guide's grey") != std::string::npos;
+    behind_said = behind_said || warn.get<std::string>().find("Nothing is behind") == 0;
+  }
+  CHECK(grey_said);
+  CHECK(behind_said);
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

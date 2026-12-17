@@ -533,7 +533,8 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "realism":{"type":"number","description":"0 (off) to 2.5"},"style_images":{"type":"array","items":{"type":"string"}},
        "style_strength":{"type":"number","description":"0 to 2, default 1"},
        "start_image":{"type":"string","description":"A picture to start from: image to image"},
-       "strength":{"type":"number","description":"With start_image: 0.05 keeps it, 1 draws anew; default 0.65 for Krea 2, 0.8 for Z-Image"},"output":{"type":"string","description":"The .png to write"},
+       "strength":{"type":"number","description":"With start_image: 0.05 keeps it, 1 draws anew; default 0.65 for Krea 2, 0.8 for Z-Image"},
+       "strength_map":{"type":"string","description":"With start_image, instead of strength: a grey picture, each pixel its own strength, white is 1"},"output":{"type":"string","description":"The .png to write"},
        "project":{"type":"string","description":"Instead of output: path of the .attome project folder, or its prj_ ID"}},"required":["prompt"]})",
      &Impl::gen_image},
     {"media.remove", "core", true,
@@ -801,9 +802,11 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "without a model as a stand-in figure in the placement's pose, plain light, a grey ground), depth.png (near is light) and one mask per placement (white where it is seen), in <project>/.attome/guides/<shot>/, "
      "written over each time. The answer lists each placement with how much of the frame it covers and its box in the frame (0..1), so you can "
      "check who is in the shot and how big before generating. width and height: default the Sequence's frame. at: a point of the shot "
-     "(start, end, or 0 to 1): its camera there and its people at that point of its span of the action; in guides/<shot>/end or at_<t*1000>.",
+     "(start, end, or 0 to 1): its camera there and its people at that point of its span of the action; in guides/<shot>/end or at_<t*1000>. "
+     "Floor lines a metre apart and shadows (floor_lines, shadows: default true) keep the room's depth in a first frame; areas.png "
+     "(dark: people and things, grey: floor, walls, white: sky); warnings: nothing behind the people.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
-         "at":{"type":["string","number"]},
+         "at":{"type":["string","number"]},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},
          "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
      &Impl::shot_render},
     {"shot.frame", "world", true,
@@ -811,10 +814,12 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "guide with gen.image (the shot's prompt, each placed entry's description, where it is and which way it faces). Answers job_id, path "
      "and framing at once; when the job is done (jobs.get) the shot keeps the picture as frame {path, seed, layout}, and shot.generate "
      "starts from it while the shot is unchanged. A new file each time. prompt given: kept on the shot. seed, strength, image_model: as "
-     "gen.image. Seconds, not minutes: make several and keep the one you like.",
+     "gen.image. Seconds, not minutes: make several and keep the one you like. The frame is checked against the guides (checks: the "
+     "share still the guide's grey, how close its layout is); retries (default 1): one more with the next seed when a check fails, "
+     "both kept. strength_map: a strength per area (off: it invents), strengths {things, floor, sky}.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},"seed":{"type":"integer"},
-         "sequence":{"type":"string"}},"required":["project","shot"]})",
+         "strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},"sequence":{"type":"string"}},"required":["project","shot"]})",
      &Impl::shot_frame},
     {"shot.sound", "world", true,
      "Make the sound of what happens in a shot's video (sfx.from_video: HunyuanVideo-Foley in ComfyUI, no voices; a job, about a minute "
@@ -825,17 +830,17 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      &Impl::shot_sound},
     {"shot.generate", "world", true,
      "Make a shot's video from its 3D. The first frame is the shot's own (shot.frame) while the shot is unchanged, else one is made "
-     "(guides, then gen.image from the colour guide with the shot's prompt and where each one is). Then the clip that starts on it, the "
+     "as shot.frame makes it. Then the clip that starts on it, the "
      "placed cast in the frame as its characters. The first time it adds the clip (named as the shot) and links it to the shot; again, "
      "the same clip is made again: another Take, the earlier ones kept (new_clip: a new clip beside it). prompt: what happens (default: "
      "the shot's; given, kept on the shot). model: default H3 Singularity. new_frame: a new first frame. image_model, strength: as "
      "gen.image. The clip's sound follows the shot's sound. run (default true): gen.run. A shot that moves (camera_end; people with "
      "an end): the action and the move in words (move_words: after, or first), warnings for what looks rushed; end_frame (a trial, "
-     "off): an end picture. A shot with lines: H3's dialogue prompt from the 3D (who speaks to whom, the voices), seconds from the lines.",
+     "off): an end picture. Lines: H3's dialogue prompt from the 3D. seconds: default the lines' or the action's time (3-15 s), else 5.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
-         "new_frame":{"type":"boolean"},"new_clip":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
+         "strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},"new_frame":{"type":"boolean"},"new_clip":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
      &Impl::shot_generate},
     {"scene.generate", "world", true,
      "Make every shot of a scene, in its order, as one job (jobs.get follows it all; jobs.cancel stops it). First frames that are "
@@ -845,11 +850,12 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "almost the same; missing: a person gone for one shot; repeat: two shots show the same moving part of the action; line_twice: two "
      "shots carry one line). split_action: each shot its equal part of the action, in order. split_lines: the lines shared over the "
      "shots, a new speaker in a new shot. check_only: only the shots and the cuts, nothing made. shots: only these "
-     "(names or IDs). new_frames: new first frames for all. seconds, megapixels, seed, model, end_frame, move_words: as shot.generate, for every shot.",
+     "(names or IDs). new_frames: new first frames for all. The other options: as shot.generate, for every shot.",
      R"({"type":"object","properties":{"project":{"type":"string"},"scene":{"type":"string"},"shots":{"type":"array","items":{"type":"string"}},
          "model":{"type":"string"},"seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},
          "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"},"end_frame":{"type":"boolean"},
-         "split_action":{"type":"boolean"},"split_lines":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","scene"]})",
+         "split_action":{"type":"boolean"},"split_lines":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]},
+         "image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},"strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"}},"required":["project","scene"]})",
      &Impl::scene_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "

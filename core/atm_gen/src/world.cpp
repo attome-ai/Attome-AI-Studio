@@ -1203,9 +1203,10 @@ double walk_seconds(const json &scene, const json &shot) {
 
 double shot_seconds(const json &scene, const json &shot) {
   const double lines = lines_seconds(shot_lines(scene, shot));
-  if (lines <= 0.0)
-    return 5.0;
-  return std::max(lines, std::ceil(walk_seconds(scene, shot) * 2.0 - 1e-9) / 2.0);
+  const double action = std::ceil(walk_seconds(scene, shot) * 2.0 - 1e-9) / 2.0; // the shot's part of the action, at its own pace
+  if (lines <= 0.0) // Step 14d: as long as the action takes (3 to 15 s); a shot where nobody moves 5 s
+    return action <= 0.0 ? 5.0 : std::clamp(action, 3.0, 15.0);
+  return std::max(lines, action);
 }
 
 std::vector<std::string> follow_warnings(const json &scene, const json &shot, const json &cast, double seconds) {

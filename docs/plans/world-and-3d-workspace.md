@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; Step 14 (a first frame that keeps the room) built 2026-12-17, FILM_LAB 67: floor lines and shadows in the guide paint the grey in 12 of 12 first frames (4 of 12 without), a strength per area invents (off by default); the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -1120,6 +1120,120 @@ that moves on its own (a car, a ball), following a thing with the camera, curved
 - 13f: [world] test (80 checks, GPU guides included); `ux_person_path.ps1`, `ux_person_hands.ps1`; all 133 UI tests pass.
 - Not done: dragging the points in the viewport; the length of a shot still 5 s by default without lines (shot_seconds), so a shot with
   a pick up and a put down needs its seconds given; the first frame's depth (the room around a thing) is not held by the guides.
+
+## Step 14: a first frame that keeps the room (designed and built 2026-12-17)
+
+The video starts from the first frame, and the first frame is where Step 13's lab lost: the hand-over's frames kept half of the
+guide's bare grey floor and sky (as in 4d's wide), and the walk behind the table was lost because the first frame stood the table
+against a back wall the guide never had. How it is made now: gen.image from the colour guide (plain colours, a grey sky, a flat
+120 m grey ground) at one strength for the whole picture (Krea 0.65). One strength cannot fit both: low enough to keep the people
+and things where they are planned, it is too low to paint the empty grey; high enough to paint it, the layout goes. And an empty
+guide tells the model nothing about how far the room goes, so it decides the room's depth itself.
+
+Installed and usable without a download: ComfyUI's own Differential Diffusion (a strength per pixel from a mask) and mask nodes.
+Not installed: any depth or control model (a depth ControlNet, Depth Anything 3's weights). This step needs none; a depth model
+is "Later", only after listing the files and sizes and a yes.
+
+### 14a: a strength per area (gen.image; the engine's ComfyUI workflow)
+- gen.image gains `strength_map`: a grey picture the size of the start image, white = the most change. With it, the workflow puts
+  Differential Diffusion on the model and the map as the latent's noise mask, so each pixel is changed as much as its grey says;
+  `strength` stays the most. Both image models (Krea 2, Z-Image) and the mock (which only checks the file). A model's declaration
+  says if it takes a map; a workflow without the nodes refuses it with a clear error.
+- shot.render writes `strength.png` with the guides, from the object IDs and the depth it already has:
+  people and things placed: the base strength (Krea 0.65, Z-Image 0.8: the layout must hold);
+  the place's stand-in (floor, walls, road) where drawn: between (Krea 0.8): its shape and depth stay, its surface is painted;
+  bare ground and sky (nothing placed there): the most (0.95): painted freely from the words.
+  The edges between them softened over a few pixels, so no seam. The numbers are the lab's to set (14e); the engine keeps them per
+  image model, like the base strength now.
+- shot.frame, shot.generate and scene.generate pass the map by default (`strength_map: false` for the old way, kept for the lab).
+
+### 14b: the room in the guide
+- A floor that shows its depth: the colour guide draws the ground (and a place's floor) with a faint grid of 1 m lines that fade
+  with distance, and a soft shadow under every person and thing on the ground. A table with floor lines and its shadow going on
+  behind it is a table with room behind it. (The lines are for the picture model only; the lab checks they are not painted as tiles.
+  If they are, they go and the shadows stay.)
+- The empty back: when nothing (no place, no prop) stands behind the people within 15 m in the frame, shot.render's answer and
+  shot.generate's warnings say: "Nothing is behind Mara in this shot: the first frame will invent the room and how far away its
+  walls are. Give the scene a place (a room's stand-in) to hold it." A place's stand-in (Step 7) already draws walls at their real
+  distance; with 14a its walls keep their place and get painted.
+
+### 14c: checking the first frame (no model, in the engine)
+After a first frame is made, two checks against the guides, in the answer of shot.frame / shot.generate / scene.generate and in the
+Shot panel:
+- Left unpainted: the share of the frame, inside the guide's bare ground and sky, that is still the guide's flat grey (near the
+  guide's colour and with almost no detail in small blocks). Over 3 %: "Part of the first frame (12 %) is still the guide's grey."
+- Off the plan: for each person and thing in the frame, does the frame still have something there (detail and a change of colour
+  inside its box, compared to the guide's ground around it)? And is the frame's horizon (where the floor meets the back) within
+  10 % of the frame's height of the guide's? A table that slid to the back wall moves the horizon. Says which one moved.
+- `retries` (default 1): when a check fails, one more first frame with the next seed; the one with fewer problems is kept, both
+  files stay (Keep every version), the answer says which and why.
+
+### 14d: how long a shot is
+`shot_seconds` without lines is now 5 s whatever happens. It becomes the time the shot's part of the action needs (the walk legs,
+the stops, the hand parts, the turns: Step 13's timing), rounded up to the half second, at least 3 s and at most the model's longest
+(15 s); with lines the longer of the two, as now. A shot with a pick up and a put down then gets its 7 s without being told, and the
+"rushed" warnings only come when `seconds` is given shorter.
+
+### 14e: the lab (ComfyUI, no download)
+Step 13's scenes again, first frames only first (stills are cheap, 4 seeds each), then videos of the best way:
+(1) the hand-over and the cup scene (bare floor): one strength (as 13e) against the map, Krea and Z-Image; the share left grey;
+(2) the walk behind the table: no place against a room's place, with and without floor lines and shadows; is there room behind the
+table in the frame, and then in the video does she walk behind it; (3) the map's three numbers (0.9 / 0.95 / 1.0 for the bare
+areas); (4) the checks of 14c against my eye on every frame: do they say what I see (no grey missed, no false alarm)?
+FILM_LAB row 67; what holds goes into the skill `film` as an option until it is solid.
+
+### 14f: the editor
+The Shot panel's Guides show the strength map as a third picture ("how much each part may change"); the first frame shows the
+checks' lines under it, with "Another first frame" next to a failed one; a "No place behind" line under the guides with a button
+"Add a place" that opens the scene's place picker.
+
+### 14g: tests
+[world]: the map's values per area (a person, a place's wall, bare sky), its soft edges; the floor lines and shadows drawn; the
+"nothing behind" warning on and off; the checks on made-up frames (the guide itself = all grey, a painted copy = none, a frame with
+the table moved = off the plan); retries keep both files; shot_seconds from the action (a cup scene 7 s, a 30 s walk capped at 15).
+The mock image engine gets the map. UI: ux_shot.ps1 shows the strength picture and a check line.
+
+Not in this step: a depth or control model (a download, Later), checking faces or hands, the end frame (Step 9's, still off).
+
+### As built (2026-12-17)
+The lab turned the design round: the guide's floor lines and shadows (14b) are what keep the room; the strength per area (14a) invents,
+so it is built but off by default.
+- 14a: gen.image `strength_map` (a grey picture, each pixel its own strength; refused without start_image or with strength). The
+  engine sends ComfyUI each pixel's share as the sampler's noise sees it (both models sample shifted, about 3: a strength s starts at
+  the noise 3s/(1+2s)); without that, a person at "0.65" changed much less than a whole picture at 0.65. shot.render writes
+  `areas.png` (people and things black, a place's floor and walls and the bare ground grey, the sky white; the black grown and the
+  edges softened by width/200 pixels). shot.frame, shot.generate and scene.generate make `strength_<model>.png` from it with
+  `strength_map: true` (strengths {things, floor, sky}; default the things' strength, +0.05, +0.1). **Off by default**: FILM_LAB 67,
+  any spread invents (ghost people, giant faces, a third person, closer framings, a sink in the foreground).
+- 14b as designed: the floor (the bare ground and whatever is drawn at height 0, a place's floor too) gets lines a metre apart,
+  anti-aliased and fading out from 6 to 36 m and where they are closer than 8 pixels, and a soft shadow under each person and thing
+  (from its footprint); `floor_lines`, `shadows` (default true) on shot.render and passed on by shot.frame, shot.generate and
+  scene.generate. shot.render answers `bare` (the share of bare ground and sky) and the warning "Nothing is behind Mara and Tomas in
+  this shot (93 % ...)" when no place is drawn and over half the frame is bare; shot.generate passes it on.
+- 14c: the checks (`checks: {unpainted, layout, placements, problems}` on the frame). Unpainted, measured on the lab's 48 frames: an
+  8x8 block of a bare area whose middle half of the light is within 1 step, as light as the guide there (within 13 of 219) and of its
+  colour. The design's "same as the guide" missed the grey the model leaves (a tint lighter or darker); "flat and colourless" alone
+  took smooth white walls. Problem over 3 %. Layout: the correlation of 48x27 cells of light, a problem under 0.35 (it catches a much
+  closer framing only). Per thing the same inside its box, **given as a number, not a problem**: it was as low on tables in their
+  place as on things gone. Not built: the horizon check (no reliable floor line in a photo without a model). `retries` (default 1;
+  0-3): one more with the next seed while a check fails, file `<name>_b.png`, both kept, `tried` lists them.
+- 14d as designed: `shot_seconds` without lines is the action's time, half seconds up, 3 to 15 s; 5 s when nobody moves.
+- 14e (FILM_LAB 67, attome-bench/results/lab-14e-first-frame): with lines and shadows the guide's grey was painted in 12 of 12 first
+  frames against 4 of 12 with the flat floor, and in Round the table stood on open floor with room behind it in all four; the hand-over's
+  videos were fully painted from the first frame on, 2 of 2 (66: 0 of 2), the bag handed over 2 of 2. The walk behind the table: 0 of
+  2 again although the first frame now had the room: she crosses in front. 66's belief corrected: the room was not the cause, the
+  video model does not follow "behind".
+- 14f: the Shot panel's Guides show three pictures (Colour, Depth, What may change), the guides' warning with "Add a place to the
+  scene" (a combo of the cast's places; it sets the scene's set and draws the guides again); under the first frame the checks'
+  problems and "Made 2 times: this is the one with the fewest problems". Not as designed: the place is added as the scene's set (it
+  stands where the set stands), not placed by a picker in World.
+- 14g: [world] "a first frame that keeps the room" (83 checks: shot_seconds, the areas' values, the note on and off, lines and shadows
+  on the floor only, the map's file, the checks on the mock's frame, the retry and both files, the bad strengths, shot.generate's
+  warnings); the Step 10 test counts the action's warnings apart from the frame's (the mock's frame is the guide itself, all grey).
+  `ux_shot_room.ps1`; all 134 UI tests pass; the whole engine suite passes.
+- Next for this: a path behind or round a thing in the words is not followed (66, 67): split such a walk over two shots, or a point
+  of view that shows the way (from behind her); a room's stand-in must reach the camera (RoundRoom: the bare ground in front became a
+  counter).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

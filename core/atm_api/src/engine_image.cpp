@@ -61,16 +61,21 @@ Result<std::string> Engine::Impl::comfy_upload(const std::string &path, const st
   return (sub.empty() ? "" : sub + "/") + answer["name"].get<std::string>();
 }
 
-  // gen.image {prompt, model?, width?, height?, seed?, steps?, realism?, style_images?, style_strength?, output? | project}. One call with the
+  // gen.image {prompt, model?, width?, height?, seed?, steps?, realism?, style_images?, style_strength?, start_image?, strength?, strength_map?, output? | project}. One call with the
   // file as its answer (a few seconds for 1 MP once the model is loaded).
+std::string Engine::Impl::image_model_of(const json &params) const {
+  std::string model_id = params.value("model", std::string());
+  if (model_id.empty()) // the one that is here, Krea 2 first
+    model_id = model_installed(kKrea2) || !model_installed(kZImage) ? kKrea2 : kZImage;
+  return model_id;
+}
+
 Result<json> Engine::Impl::gen_image(const json &params) {
   ATM_PROFILE_SCOPE("api.gen_image");
   ATM_TRY(const std::string *prompt, string_param(params, "prompt"));
   if (prompt->empty())
     return bad_param("prompt", "is required: the picture, in a few full sentences");
-  std::string model_id = params.value("model", std::string());
-  if (model_id.empty()) // the one that is here, Krea 2 first
-    model_id = model_installed(kKrea2) || !model_installed(kZImage) ? kKrea2 : kZImage;
+  std::string model_id = image_model_of(params);
   const ImageModel *m = nullptr;
   for (const ImageModel &one : kModels)
     if (model_id == one.id)
@@ -98,6 +103,38 @@ Result<json> Engine::Impl::gen_image(const json &params) {
       return bad_param("strength", "must be between 0.05 (keep the picture) and 1 (only its layout's noise is gone: a new picture)");
   } else if (params.contains("strength")) {
     return bad_param("strength", "is for start_image: how much of the start picture is drawn again");
+  }
+  // A strength per area (World Step 14): a grey picture, each pixel the strength there (white 1, black 0). The sampler starts
+  // at the map's largest strength and each pixel joins as late as its own strength says (ComfyUI's Differential Diffusion).
+  std::string strength_map;
+  std::vector<uint8_t> map_share;
+  int map_w = 0, map_h = 0;
+  if (params.contains("strength_map") && !params["strength_map"].is_null()) {
+    if (start.empty())
+      return bad_param("strength_map", "is for start_image: how much of each part of the start picture is drawn again");
+    if (!params["strength_map"].is_string() || !fs::is_regular_file(to_path(params["strength_map"].get<std::string>())))
+      return bad_param("strength_map", "must be the path of a grey picture that exists");
+    strength_map = params["strength_map"].get<std::string>();
+    if (params.contains("strength"))
+      return bad_param("strength", "and strength_map both give the strength: give one (the map has a strength per pixel)");
+    ATM_TRY(media::Still map, media::read_still(strength_map, 0, 0));
+    const size_t n = size_t(map.width) * size_t(map.height);
+    int most = 0;
+    for (size_t i = 0; i < n; ++i) // the luma of NV12 (limited range: 16 is black, 235 white)
+      most = std::max(most, int(map.nv12[i]));
+    strength = std::clamp((most - 16) / 219.0, 0.05, 1.0);
+    // What ComfyUI is given: when each pixel joins. Differential Diffusion lets a pixel in when the sampler's noise falls below its
+    // share of the noise it starts at; both models sample shifted (about 3), so a strength s starts at the noise 3s / (1 + 2s), and
+    // a pixel of strength s gets the same as a whole picture made at s when its share is that noise over the most's.
+    const auto noise = [](double v) { return 3.0 * v / (1.0 + 2.0 * v); };
+    map_share.resize(n * 4);
+    for (size_t i = 0; i < n; ++i) {
+      const double own = std::clamp((int(map.nv12[i]) - 16) / 219.0, 0.0, 1.0);
+      map_share[i * 4] = map_share[i * 4 + 1] = map_share[i * 4 + 2] = uint8_t(std::lround(std::min(1.0, noise(own) / noise(strength)) * 255.0));
+      map_share[i * 4 + 3] = 255;
+    }
+    map_w = map.width;
+    map_h = map.height;
   }
   const int width = params.value("width", start.empty() ? 1024 : start_w), height = params.value("height", start.empty() ? 1024 : start_h);
   if (width < 256 || height < 256 || width > 2048 || height > 2048 || width % 16 || height % 16)
@@ -152,6 +189,8 @@ Result<json> Engine::Impl::gen_image(const json &params) {
       out["start_image"] = start;
       out["strength"] = strength;
     }
+    if (!strength_map.empty())
+      out["strength_map"] = strength_map;
     return out;
   }
   // Not on this computer at all: say so before ComfyUI is asked (it would only name the first file it misses).
@@ -213,8 +252,25 @@ Result<json> Engine::Impl::gen_image(const json &params) {
     g["start"] = node("LoadImage", {{"image", uploaded}});
     g["fit"] = node("ImageScale", {{"image", {"start", 0}}, {"upscale_method", "lanczos"}, {"width", width}, {"height", height}, {"crop", "center"}});
     g["lat"] = node("VAEEncode", {{"pixels", {"fit", 0}}, {"vae", {"vae", 0}}});
+    if (!strength_map.empty()) { // each pixel joins the drawing when the sampler's place falls below its share of the most
+      const fs::path share = to_path(output).parent_path() / (to_path(output).stem().u8string() + u8"_share.png");
+      ATM_CHECK(storage::make_dirs(share.parent_path()));
+      ATM_CHECK(media::write_png(to_utf8(share), map_share.data(), map_w, map_h));
+      auto map_name = comfy_upload(to_utf8(share), new_id("i").substr(2, 8) + "_strength");
+      std::error_code gone;
+      fs::remove(share, gone);
+      if (!map_name)
+        return tl::unexpected(map_name.error());
+      g["map"] = node("LoadImage", {{"image", *map_name}});
+      g["map_fit"] = node("ImageScale", {{"image", {"map", 0}}, {"upscale_method", "bilinear"}, {"width", width}, {"height", height}, {"crop", "center"}});
+      g["mask"] = node("ImageToMask", {{"image", {"map_fit", 0}}, {"channel", "red"}});
+      g["masked"] = node("SetLatentNoiseMask", {{"samples", {"lat", 0}}, {"mask", {"mask", 0}}});
+      g["dd"] = node("DifferentialDiffusion", {{"model", model}});
+      model = {"dd", 0};
+    }
   }
-  g["ks"] = node("KSampler", {{"model", model}, {"positive", positive}, {"negative", {"neg", 0}}, {"latent_image", {"lat", 0}}, {"seed", seed},
+  const json latent = strength_map.empty() ? json{"lat", 0} : json{"masked", 0};
+  g["ks"] = node("KSampler", {{"model", model}, {"positive", positive}, {"negative", {"neg", 0}}, {"latent_image", latent}, {"seed", seed},
                               {"steps", steps}, {"cfg", 1.0}, {"sampler_name", krea ? "euler" : "res_multistep"}, {"scheduler", "simple"}, {"denoise", strength}});
   g["dec"] = node("VAEDecode", {{"samples", {"ks", 0}}, {"vae", {"vae", 0}}});
   g["save"] = node("SaveImage", {{"images", {"dec", 0}}, {"filename_prefix", "attome/image_" + new_id("i")}});
@@ -235,6 +291,8 @@ Result<json> Engine::Impl::gen_image(const json &params) {
     out["start_image"] = start;
     out["strength"] = strength;
   }
+  if (!strength_map.empty())
+    out["strength_map"] = strength_map;
   if (pr) {
     ATM_TRY(json added, media_import({{"project", params["project"]}, {"paths", json::array({output})}}));
     if (added.contains("assets") && added["assets"].is_array() && !added["assets"].empty())

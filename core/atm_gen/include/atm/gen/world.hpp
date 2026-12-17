@@ -150,7 +150,8 @@ bool camera_follows(const json &shot);
 std::string camera_follow_words(const json &scene, const json &shot, const json &cast, double seconds);
 // How long the shot's part of the action takes at its own pace (the longest of the people's: a walk at 1.2 m/s, a turn 0.6 s, a pose 1 s).
 double walk_seconds(const json &scene, const json &shot);
-// The length shot.generate gives a shot when none is asked: 5 s; with lines, the longer of the lines and the walk (Step 12 c).
+// The length shot.generate gives a shot when none is asked: the action's time (walk_seconds, rounded up to the half second, 3 to 15 s;
+// 5 s when nobody moves); with lines, the longer of the lines and the action (Step 12 c, Step 14d).
 double shot_seconds(const json &scene, const json &shot);
 // What will not work in the follow and the walk-and-talk, in words for the user: following people who do not walk in the shot, a
 // camera that stays and turns with someone who comes within 1 m of it, lines that need more than 2 s longer than the walk.

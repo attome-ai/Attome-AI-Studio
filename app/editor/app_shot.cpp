@@ -198,7 +198,7 @@ void App::shot_render_guides() {
   json made;
   if (!rpc("shot.render", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, made))
     return;
-  for (const char *key : {"colour", "depth"}) { // the files are written over: read them again
+  for (const char *key : {"colour", "depth", "areas"}) { // the files are written over: read them again
     const std::string path = made.value(key, std::string());
     thumbs_.forget(path);
     if (const auto tex = thumb_tex_.find(Thumbs::large_key(path)); tex != thumb_tex_.end()) {
@@ -425,6 +425,17 @@ void App::draw_shot_video(const json &scene, const json &shot) {
       ImGui::TextColored(hexv(look::fg3), "Made from the shot as it is now.");
     else
       ImGui::TextColored(hexv(look::accent2), "The shot has changed since: make another.");
+    // What the checks found in it (Step 14c): the guide's grey left in, or the layout gone; "Another first frame" above makes one more.
+    const json checks = frame.value("checks", json::object());
+    ImGui::PushTextWrapPos(0.0f);
+    for (const json &problem : checks.value("problems", json::array())) {
+      ImGui::TextColored(hexv(look::accent2), "%s", problem.get<std::string>().c_str());
+      ui_mark("shot_frame_problem");
+    }
+    if (frame.contains("tried"))
+      ImGui::TextColored(hexv(look::fg3), "Made %zu times: this is the one with the fewest problems (the others are kept beside it).",
+                         frame["tried"].size());
+    ImGui::PopTextWrapPos();
   }
 
   // 2. The video.
@@ -505,7 +516,7 @@ void App::draw_shot_guides(const json &scene, const json &shot) {
   if (stale)
     ImGui::TextColored(hexv(look::accent2), "The shot has changed since: draw them again.");
   const json &g = found->second.result;
-  const float w = ImGui::GetContentRegionAvail().x, gap = 6.0f, each = (w - gap) * 0.5f;
+  const float w = ImGui::GetContentRegionAvail().x, gap = 6.0f, each = (w - 2.0f * gap) / 3.0f;
   const float h = each * float(g.value("height", 9)) / float(std::max(1, g.value("width", 16)));
   const auto picture = [&](const char *key, const char *mark, const char *label) {
     const std::string path = g.value(key, std::string());
@@ -524,7 +535,46 @@ void App::draw_shot_guides(const json &scene, const json &shot) {
   };
   picture("colour", "##guide_colour", "Colour");
   ImGui::SameLine(0.0f, gap);
-  picture("depth", "##guide_depth", "Depth (near is light)");
+  picture("depth", "##guide_depth", "Depth");
+  ImGui::SameLine(0.0f, gap);
+  picture("areas", "##guide_areas", "What may change");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("How much each part of the first frame may change from the guide: dark (the people and things) stays where it is, "
+                      "grey (the floor, the walls) keeps its shape, white (the sky) is painted.");
+  // Nothing behind them (Step 14b): the first frame decides the room; a place of the cast as the scene's set holds it.
+  for (const json &warn : g.value("warnings", json::array())) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::accent2), "%s", warn.get<std::string>().c_str());
+    ImGui::PopTextWrapPos();
+    ui_mark("shot_guides_warning");
+  }
+  if (g.contains("warnings")) {
+    const json &cast = object_in(doc_, "cast");
+    std::vector<std::pair<std::string, std::string>> places;
+    for (auto it = cast.begin(); it != cast.end(); ++it)
+      if (it->is_object() && it->value("kind", std::string()) == "location")
+        places.emplace_back(it.key(), it->value("name", it.key()));
+    if (places.empty()) {
+      ImGui::TextColored(hexv(look::fg3), "The cast has no place yet: add one in Cast (a location, with a room's stand-in).");
+    } else {
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::BeginCombo("##shot_add_place", "Add a place to the scene")) {
+        for (const auto &[id, name] : places) {
+          if (ImGui::Selectable(name.c_str()))
+            pending_ = [this, id = id] {
+              json done;
+              if (rpc("scene.update", {{"project", project_path_}, {"scene", shot_scene_}, {"set", id}}, done)) {
+                refresh();
+                shot_render_guides();
+              }
+            };
+          ui_mark("shot_add_place:" + name);
+        }
+        ImGui::EndCombo();
+      }
+      ui_mark("field:shot_add_place");
+    }
+  }
   for (const json &p : g.value("placements", json::array())) {
     char line[160];
     if (p.contains("not_drawn"))

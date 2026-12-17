@@ -390,6 +390,7 @@ struct Engine::Impl {
   // A still picture from words (engine_image.cpp); comfy_upload puts a picture in ComfyUI's input folder for a LoadImage node.
   Result<std::string> comfy_upload(const std::string &path, const std::string &tag);
   Result<json> gen_image(const json &params);
+  std::string image_model_of(const json &params) const; // gen.image's model: the one named, else the one that is here (Krea 2 first)
   static std::string speech_node_of(const json &clip);
   Result<json> voice_make(const json &params);
   Result<json> voice_fit(const json &params);
@@ -521,6 +522,13 @@ struct Engine::Impl {
   Result<ShotWork> shot_work(const json &params, bool need_prompt);
   // The guides and the first frame, kept on the shot (frame: {path, seed, layout}); the ops that keep it are added to `ops`.
   Result<json> make_shot_frame(const ShotWork &w, const json &params, json &guides, json &ops);
+  // gen.image's parameters for a first frame from a shot's guides (Step 14a): the colour guide to start from and, with strength_map
+  // true, a strength per area made from the guides' areas for the image model (strengths: {things, floor, sky}).
+  Result<json> frame_image(const json &guides, const std::string &prompt, const json &params, const std::string &path);
+  // Makes the first frame (gen.image with `image`) and checks it against the guides (Step 14c); while a check fails and retries are
+  // left, one more with the next seed (a new file; both kept), and keeps the one with fewer problems. Answers the frame as a shot
+  // keeps it without its layout: {path, seed, image_model, checks{unpainted, layout, problems}, tried?}.
+  Result<json> checked_frame(json image, const json &guides, int retries);
   // The 3D drawing of shot.render (engine_guides.cpp): made on first use, kept with the models it has on the GPU.
   struct GuideModel {
     fs::file_time_type written;

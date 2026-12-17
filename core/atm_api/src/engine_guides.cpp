@@ -3,7 +3,9 @@
 // is laid out as the editor's Camera view lays it out (gpu::stand, gpu::shot_camera, gen::lens_fov_y), so what is seen
 // there is what is drawn here.
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -158,6 +160,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     std::string id, entry, name, path, kind, pose;
     bool placement = false, up_z = false;
     float top = 0.0f, bottom = 0.0f; // world heights of the drawn model
+    float mid_x = 0.0f, mid_z = 0.0f, reach = 0.0f; // its footprint on the ground: the middle and the half width
     gpu::Vec3 at;
     float turn = 0.0f, scale = 1.0f;
   };
@@ -256,12 +259,20 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     d.model = gpu::stand(gm.bounds, it.up_z, it.at, it.turn, it.scale);
     it.top = -1e30f;
     it.bottom = 1e30f;
+    float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
     for (int c = 0; c < 8; ++c) {
       const gpu::Vec3 corner = gpu::transform_point(d.model, {(c & 1) ? gm.bounds[1].x : gm.bounds[0].x, (c & 2) ? gm.bounds[1].y : gm.bounds[0].y,
                                                                (c & 4) ? gm.bounds[1].z : gm.bounds[0].z});
       it.top = std::max(it.top, corner.y);
       it.bottom = std::min(it.bottom, corner.y);
+      x0 = std::min(x0, corner.x);
+      x1 = std::max(x1, corner.x);
+      z0 = std::min(z0, corner.z);
+      z1 = std::max(z1, corner.z);
     }
+    it.mid_x = (x0 + x1) * 0.5f;
+    it.mid_z = (z0 + z1) * 0.5f;
+    it.reach = std::max(x1 - x0, z1 - z0) * 0.5f;
     d.id = uint32_t(drawn.size() + 1);
     for (const gpu::ModelPart &part : gm.parts) { // each part in its own colour, all with the placement's ID
       d.first = part.first;
@@ -287,12 +298,77 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   out.want_ids = true;
   out.want_depth = true;
   ATM_CHECK(raster->render(view, draw, out));
+  const size_t n = size_t(width) * size_t(height);
+  // The room in the guide (Step 14b): on the floor (the bare ground and a place's floor: whatever is drawn at height 0), lines a metre
+  // apart that fade with distance, and a soft shadow under each person and thing, so the picture model sees how far the floor goes.
+  const bool floor_lines = params.value("floor_lines", true), shadows = params.value("shadows", true);
+  if (floor_lines || shadows) {
+    float fx = target.x - eye.x, fy = target.y - eye.y, fz = target.z - eye.z;
+    const float fl = std::max(1e-6f, std::sqrt(fx * fx + fy * fy + fz * fz));
+    fx /= fl, fy /= fl, fz /= fl;
+    float rx = -fz, rz = fx; // forward x up (0,1,0)
+    const float rl = std::max(1e-6f, std::sqrt(rx * rx + rz * rz));
+    rx /= rl, rz /= rl;
+    const float ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy; // the camera's up: right x forward
+    const float th = std::tan(float(gen::lens_fov_y(lens, aspect)) * 0.5f), tw = th * aspect;
+    // Where a pixel's ray meets the floor; t is the distance along the view (as the depth buffer gives it).
+    const auto floor_at = [&](float px, float py, float &gx, float &gz, float &t) {
+      const float sx = (2.0f * px / float(width) - 1.0f) * tw, sy = (1.0f - 2.0f * py / float(height)) * th;
+      const float dx = fx + rx * sx + ux * sy, dy = fy + uy * sy, dz = fz + rz * sx + uz * sy;
+      if (dy > -1e-5f)
+        return false;
+      t = -eye.y / dy;
+      gx = eye.x + dx * t;
+      gz = eye.z + dz * t;
+      return true;
+    };
+    std::vector<const Item *> casting;
+    for (const Item *it : drawn)
+      if (it->placement && it->kind != "location" && it->reach > 0.02f)
+        casting.push_back(it);
+    for (int py = 0; py < height; ++py)
+      for (int px = 0; px < width; ++px) {
+        const size_t i = size_t(py) * size_t(width) + size_t(px);
+        const uint32_t id = out.ids[i];
+        const bool place = id == 0xFFFFu || (id > 0 && id <= drawn.size() && drawn[id - 1]->kind == "location");
+        float gx, gz, t;
+        if (!place || out.depth[i] >= 1.0f || !floor_at(px + 0.5f, py + 0.5f, gx, gz, t))
+          continue;
+        const float d = out.depth[i], metres_here = near_m * far_m / (far_m - d * (far_m - near_m));
+        if (std::abs(metres_here - t) > 0.02f * t + 0.02f)
+          continue; // a wall, not the floor
+        float dark = 0.0f;
+        if (floor_lines) {
+          float gx1, gz1, t1, gx2, gz2, t2;
+          if (floor_at(px + 1.5f, py + 0.5f, gx1, gz1, t1) && floor_at(px + 0.5f, py + 1.5f, gx2, gz2, t2)) {
+            const float wx = std::abs(gx1 - gx) + std::abs(gx2 - gx), wz = std::abs(gz1 - gz) + std::abs(gz2 - gz); // metres a pixel
+            float line = 0.0f;
+            for (const auto [v, w] : {std::pair{gx, wx}, std::pair{gz, wz}}) {
+              if (w <= 0.0f || w > 1.0f / 8.0f) // lines closer than 8 pixels: left out, not a moire
+                continue;
+              const float off = std::abs(v - std::round(v)) / w; // pixels to the nearest line
+              const float cover = std::clamp(1.0f - (off - std::max(0.5f, 0.015f / w)), 0.0f, 1.0f);
+              line = std::max(line, cover * std::clamp((1.0f / 8.0f - w) / (1.0f / 16.0f), 0.0f, 1.0f));
+            }
+            dark = line * 0.16f * std::clamp(1.0f - (t - 6.0f) / 30.0f, 0.0f, 1.0f);
+          }
+        }
+        if (shadows)
+          for (const Item *it : casting) {
+            const float ddx = gx - it->mid_x, ddz = gz - it->mid_z, r = std::max(0.15f, it->reach) * 1.15f;
+            const float q = (ddx * ddx + ddz * ddz) / (r * r);
+            if (q < 4.0f)
+              dark = std::max(dark, 0.45f * std::exp(-q * 1.6f));
+          }
+        for (int c = 0; c < 3; ++c)
+          out.rgba[i * 4 + c] = uint8_t(std::lround(out.rgba[i * 4 + c] * (1.0f - dark)));
+      }
+  }
 
   fs::path dir = pr->dir / ".attome" / "guides" / fs::path(std::u8string(ref.shot.begin(), ref.shot.end()));
   if (at > 0.0) // a point of the move: its own pictures, so the start's stay
     dir /= at >= 1.0 ? std::string("end") : "at_" + std::to_string(int(std::lround(at * 1000.0)));
   ATM_CHECK(storage::make_dirs(dir));
-  const size_t n = size_t(width) * size_t(height);
   // Colour: as drawn (RGBA, top row first) to BGRX.
   {
     std::vector<uint8_t> bgrx(n * 4);
@@ -325,6 +401,48 @@ Result<json> Engine::Impl::shot_render(const json &params) {
           grey[i] = uint8_t(std::clamp((1.0f / metres[i] - b) / (a - b), 0.0f, 1.0f) * 254.0f + 1.0f);
     }
     ATM_CHECK(write_grey(to_utf8(dir / "depth.png"), grey, width, height));
+  }
+  // The areas (Step 14a): what may change how much in the first frame. Black: a person or thing placed (keep where it is); grey: the
+  // floor and a place's walls (keep the shape, paint the surface); white: the sky (paint freely). The keep areas grown and the edges
+  // softened by a few pixels, so the people's outlines stay and there is no seam.
+  size_t bare = 0;
+  bool place_seen = false;
+  {
+    std::vector<float> area(n);
+    for (size_t i = 0; i < n; ++i) {
+      const uint32_t id = out.ids[i];
+      const Item *it = id > 0 && id <= drawn.size() ? drawn[id - 1] : nullptr;
+      if (id == 0)
+        area[i] = 1.0f, ++bare;
+      else if (id == 0xFFFFu)
+        area[i] = 0.5f, ++bare;
+      else if (it && (it->kind == "location" || !it->placement))
+        area[i] = 0.5f, place_seen = true;
+      else
+        area[i] = 0.0f;
+    }
+    const int r = std::max(2, width / 200);
+    std::vector<float> tmp(n);
+    const auto pass = [&](bool horizontal, bool smallest) { // a min filter or a box blur, one way
+      const int len = horizontal ? width : height, lines = horizontal ? height : width;
+      for (int l = 0; l < lines; ++l)
+        for (int k = 0; k < len; ++k) {
+          float v = smallest ? 1.0f : 0.0f;
+          int count = 0;
+          for (int o = std::max(0, k - r); o <= std::min(len - 1, k + r); ++o) {
+            const float a = area[horizontal ? size_t(l) * size_t(width) + size_t(o) : size_t(o) * size_t(width) + size_t(l)];
+            v = smallest ? std::min(v, a) : v + a;
+            ++count;
+          }
+          tmp[horizontal ? size_t(l) * size_t(width) + size_t(k) : size_t(k) * size_t(width) + size_t(l)] = smallest ? v : v / float(count);
+        }
+      area.swap(tmp);
+    };
+    pass(true, true), pass(false, true), pass(true, false), pass(false, false);
+    std::vector<uint8_t> grey(n);
+    for (size_t i = 0; i < n; ++i)
+      grey[i] = uint8_t(std::lround(std::clamp(area[i], 0.0f, 1.0f) * 255.0f));
+    ATM_CHECK(write_grey(to_utf8(dir / "areas.png"), grey, width, height));
   }
   // A mask per placement, where it is in the frame, and that in words for the prompt.
   const gpu::Mat4 view_projection = view.projection * view.view;
@@ -409,6 +527,21 @@ Result<json> Engine::Impl::shot_render(const json &params) {
                  {"lens_mm", lens}, {"colour", to_utf8(dir / "colour.png")}, {"depth", to_utf8(dir / "depth.png")}, {"placements", std::move(placements)}};
   if (!problems.empty())
     result["problems"] = std::move(problems);
+  result["areas"] = to_utf8(dir / "areas.png");
+  result["bare"] = r3(double(bare) / double(n));
+  // Nothing behind them (Step 14b): most of the frame bare ground and sky, and no place drawn: the picture model decides the room.
+  if (!place_seen && double(bare) / double(n) > 0.5) {
+    std::vector<std::string> people;
+    for (const Item *it : drawn)
+      if (it->placement && it->kind == "character")
+        people.push_back(it->name);
+    std::string whom = people.empty() ? "anyone" : people.back();
+    for (size_t k = people.size() >= 2 ? people.size() - 1 : 0; k-- > 0;)
+      whom = people[k] + (k + 2 == people.size() ? " and " : ", ") + whom;
+    result["warnings"] = json::array({"Nothing is behind " + whom + " in this shot (" + std::to_string(int(std::lround(100.0 * double(bare) / double(n)))) +
+                                      " % of the frame is bare ground and sky): the first frame will invent the room and how far away its walls are. "
+                                      "Give the scene a place (a room's or a street's stand-in) to hold it."});
+  }
   return result;
 }
 
@@ -518,23 +651,181 @@ json prompt_ops(const ShotWork &w) {
 
 } // namespace
 
+Result<json> Engine::Impl::frame_image(const json &guides, const std::string &prompt, const json &params, const std::string &path) {
+  json image = {{"prompt", prompt}, {"start_image", guides.value("colour", std::string())}, {"output", path}};
+  if (params.contains("seed"))
+    image["seed"] = params["seed"];
+  if (params.contains("image_model"))
+    image["model"] = params["image_model"];
+  const std::string areas = guides.value("areas", std::string());
+  // Off unless asked: in FILM_LAB 67 any spread between the areas let the picture model invent (a third person, a closer framing);
+  // the floor lines and shadows in the guide (14b) did what the map was for.
+  if (!params.value("strength_map", false) || areas.empty()) {
+    if (params.contains("strength"))
+      image["strength"] = params["strength"];
+    return image;
+  }
+  // The strengths per area: the things as FILM_LAB 56; the floor and the sky a little more (FILM_LAB 67's mildest, which still invents).
+  const bool krea = image_model_of(image) == "krea2.turbo-int8";
+  double things = params.value("strength", krea ? 0.65 : 0.8), floor = things + 0.05, sky = std::min(1.0, things + 0.1);
+  if (const json given = params.value("strengths", json::object()); given.is_object()) {
+    things = given.value("things", things);
+    floor = given.value("floor", floor);
+    sky = given.value("sky", sky);
+  }
+  for (const double v : {things, floor, sky})
+    if (v < 0.05 || v > 1.0)
+      return bad_param("strengths", "must each be between 0.05 (keep) and 1 (draw anew)");
+  ATM_TRY(media::Still a, media::read_still(areas, 0, 0));
+  std::vector<uint8_t> grey(size_t(a.width) * size_t(a.height));
+  for (size_t i = 0; i < grey.size(); ++i) { // 0 things, 0.5 floor, 1 sky (the luma in NV12's limited range), between: blended
+    const double v = std::clamp((int(a.nv12[i]) - 16) / 219.0, 0.0, 1.0);
+    const double s = v < 0.5 ? things + (floor - things) * v * 2.0 : floor + (sky - floor) * (v - 0.5) * 2.0;
+    grey[i] = uint8_t(std::lround(s * 255.0));
+  }
+  const std::string map = to_utf8(to_path(areas).parent_path() / (std::string("strength_") + (krea ? "krea2" : "zimage") + ".png"));
+  ATM_CHECK(write_grey(map, grey, a.width, a.height));
+  image["strength_map"] = map;
+  return image;
+}
+
+namespace {
+
+// The checks of a first frame against its guides (Step 14c), on small copies (about 384 wide), with no model:
+// unpainted: the share of the frame where the guide's bare floor or sky is still there as drawn (the same colours, no detail);
+// layout: how much the frame's light and dark still follow the guide's (a correlation of 48 x 27 means; 1 = the same layout);
+// per placement in the frame and over 0.5 % of it, the same inside its box (given, not a problem).
+json frame_checks(const json &guides, const std::string &frame) {
+  json out = json::object();
+  auto g = media::read_still(guides.value("colour", std::string()), 384, 384);
+  auto f = media::read_still(frame, 384, 384);
+  auto a = media::read_still(guides.value("areas", std::string()), 384, 384);
+  if (!g || !f || !a || g->width != f->width || g->height != f->height || a->width != g->width || a->height != g->height)
+    return out; // pictures of other shapes: nothing to say
+  const int w = g->width, h = g->height;
+  const uint8_t *gy = g->nv12.data(), *fy = f->nv12.data(), *ay = a->nv12.data();
+  const uint8_t *guv = gy + size_t(w) * size_t(h), *fuv = fy + size_t(w) * size_t(h);
+  // Unpainted: 8 x 8 blocks of the bare areas still flat (the middle half of their light within 1.5), as light as the guide there
+  // (within 13 of NV12's 219 steps) and of its colour. Measured on FILM_LAB 67's 48 frames: a painted wall, however smooth, has
+  // more grain than that; the grey the picture model leaves keeps the guide's light give or take a tint.
+  size_t left = 0;
+  std::array<int, 64> lum{};
+  for (int by = 0; by + 8 <= h; by += 8)
+    for (int bx = 0; bx + 8 <= w; bx += 8) {
+      double area = 0.0, fm = 0.0, gm = 0.0, uv = 0.0;
+      int k = 0;
+      for (int y = by; y < by + 8; ++y)
+        for (int x = bx; x < bx + 8; ++x) {
+          const size_t i = size_t(y) * size_t(w) + size_t(x);
+          area += ay[i];
+          fm += fy[i];
+          gm += gy[i];
+          lum[size_t(k++)] = fy[i];
+        }
+      for (int y = by / 2; y < by / 2 + 4; ++y)
+        for (int x = bx / 2; x < bx / 2 + 4; ++x) {
+          const size_t i = size_t(y) * size_t(w) + size_t(x) * 2;
+          uv += std::abs(int(fuv[i]) - int(guv[i])) + std::abs(int(fuv[i + 1]) - int(guv[i + 1]));
+        }
+      if (area / 64.0 < 16 + 219 * 0.35)
+        continue; // a person or a thing: not bare
+      std::sort(lum.begin(), lum.end());
+      const int middle_half = lum[47] - lum[16];
+      if (middle_half <= 1 && std::abs(fm - gm) / 64.0 < 13.0 && uv / 16.0 < 8.0)
+        left += 64;
+    }
+  const double unpainted = double(left) / double(size_t(w) * size_t(h));
+  // The layout: the frame's and the guide's light in cells, correlated (over the whole frame, and inside each placement's box).
+  constexpr int kCols = 48, kRows = 27;
+  std::vector<double> gc(kCols * kRows, 0.0), fc(kCols * kRows, 0.0), nc(kCols * kRows, 0.0);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const int c = std::min(kRows - 1, y * kRows / h) * kCols + std::min(kCols - 1, x * kCols / w);
+      const size_t i = size_t(y) * size_t(w) + size_t(x);
+      gc[c] += gy[i];
+      fc[c] += fy[i];
+      nc[c] += 1.0;
+    }
+  const auto correlation = [&](double x0, double y0, double x1, double y1) {
+    double n = 0, sg = 0, sf = 0, sgg = 0, sff = 0, sgf = 0;
+    for (int r = 0; r < kRows; ++r)
+      for (int c = 0; c < kCols; ++c) {
+        const double cx = (c + 0.5) / kCols, cy = (r + 0.5) / kRows;
+        if (cx < x0 || cx > x1 || cy < y0 || cy > y1 || nc[r * kCols + c] == 0.0)
+          continue;
+        const double vg = gc[r * kCols + c] / nc[r * kCols + c], vf = fc[r * kCols + c] / nc[r * kCols + c];
+        n += 1, sg += vg, sf += vf, sgg += vg * vg, sff += vf * vf, sgf += vg * vf;
+      }
+    if (n < 6)
+      return std::numeric_limits<double>::quiet_NaN();
+    const double cov = sgf / n - sg / n * sf / n, vg = sgg / n - sg / n * sg / n, vf = sff / n - sf / n * sf / n;
+    return vg < 1.0 || vf < 1.0 ? std::numeric_limits<double>::quiet_NaN() : cov / std::sqrt(vg * vf);
+  };
+  const double layout = correlation(0, 0, 1, 1);
+  json problems = json::array(), each = json::array();
+  if (unpainted > 0.03)
+    problems.push_back("Part of the first frame (" + std::to_string(int(std::lround(unpainted * 100.0))) + " %) is still the guide's grey.");
+  if (!std::isnan(layout) && layout < 0.35)
+    problems.push_back("The first frame's layout is far from the guide's: it may be framed closer or wider, or the room changed.");
+  for (const json &p : guides.value("placements", json::array())) {
+    const json box = p.value("box", json());
+    if (!p.value("in_frame", false) || p.value("covers", 0.0) < 0.005 || !box.is_array() || box.size() != 4)
+      continue;
+    const double r = correlation(box[0].get<double>(), box[1].get<double>(), box[2].get<double>(), box[3].get<double>());
+    if (std::isnan(r))
+      continue;
+    // Said, not judged: in FILM_LAB 67 a low value was as often a thing in its place (a real table against a flat stand-in) as one gone.
+    each.push_back({{"placement", p.value("placement", std::string())}, {"name", p.value("name", std::string())}, {"layout", r3(r)}});
+  }
+  out = {{"unpainted", r3(unpainted)}, {"layout", std::isnan(layout) ? json() : json(r3(layout))}, {"placements", each}, {"problems", problems}};
+  return out;
+}
+
+} // namespace
+
+Result<json> Engine::Impl::checked_frame(json image, const json &guides, int retries) {
+  json best, tried = json::array();
+  size_t best_problems = 0;
+  const std::string first_path = image.value("output", std::string());
+  for (int attempt = 0;; ++attempt) {
+    ATM_TRY(json made, gen_image(image));
+    const std::string path = image.value("output", std::string());
+    json frame = {{"path", path}, {"seed", made.value("seed", json())}, {"image_model", made.value("model", std::string())}};
+    if (made.contains("strength_map"))
+      frame["strength_map"] = made["strength_map"];
+    const json checks = frame_checks(guides, path);
+    if (!checks.empty())
+      frame["checks"] = checks;
+    const size_t problems = checks.value("problems", json::array()).size();
+    tried.push_back({{"path", path}, {"seed", frame["seed"]}, {"problems", checks.value("problems", json::array())}});
+    if (best.is_null() || problems < best_problems) {
+      best = frame;
+      best_problems = problems;
+    }
+    if (best_problems == 0 || attempt >= retries || !made.value("seed", json()).is_number_integer())
+      break;
+    image["seed"] = made["seed"].get<int64_t>() + 1; // the next seed, a file of its own (both kept)
+    const fs::path p = to_path(first_path);
+    image["output"] = to_utf8(p.parent_path() / (p.stem().u8string() + u8"_" + std::u8string(1, char8_t('b' + attempt)) + p.extension().u8string()));
+  }
+  if (tried.size() > 1)
+    best["tried"] = std::move(tried);
+  return best;
+}
+
 Result<json> Engine::Impl::make_shot_frame(const ShotWork &w, const json &params, json &guides, json &ops) {
   json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
-  if (params.contains("sequence"))
-    render_params["sequence"] = params["sequence"];
+  for (const char *key : {"sequence", "floor_lines", "shadows"})
+    if (params.contains(key))
+      render_params[key] = params[key];
   ATM_TRY(json drawn, shot_render(render_params));
   guides = std::move(drawn);
   const ShotWords words = shot_words(guides, w.cast);
   const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
                                    fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-  json image_params = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
-  for (const char *key : {"strength", "seed"})
-    if (params.contains(key))
-      image_params[key] = params[key];
-  if (params.contains("image_model"))
-    image_params["model"] = params["image_model"];
-  ATM_TRY(json made, gen_image(image_params));
-  json frame = {{"path", path}, {"seed", made.value("seed", json())}, {"layout", layout_hash(w)}, {"image_model", made.value("model", std::string())}};
+  ATM_TRY(json image_params, frame_image(guides, (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain), params, path));
+  ATM_TRY(json frame, checked_frame(image_params, guides, params.value("retries", 1)));
+  frame["layout"] = layout_hash(w);
   ops.push_back(set_op(w.ref.shot, w.shot, "frame", frame));
   return frame;
 }
@@ -564,18 +855,14 @@ Result<json> Engine::Impl::shot_frame(const json &params) {
   ATM_PROFILE_SCOPE("api.shot_frame");
   ATM_TRY(ShotWork w, shot_work(params, true));
   json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
-  if (params.contains("sequence"))
-    render_params["sequence"] = params["sequence"];
+  for (const char *key : {"sequence", "floor_lines", "shadows"})
+    if (params.contains(key))
+      render_params[key] = params[key];
   ATM_TRY(json guides, shot_render(render_params));
   const ShotWords words = shot_words(guides, w.cast);
   const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
                                    fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_" + new_id("f").substr(2, 10) + ".png"));
-  json image_params = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)}, {"start_image", guides["colour"]}, {"output", path}};
-  for (const char *key : {"strength", "seed"})
-    if (params.contains(key))
-      image_params[key] = params[key];
-  if (params.contains("image_model"))
-    image_params["model"] = params["image_model"];
+  ATM_TRY(json image_params, frame_image(guides, (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain), params, path));
   auto job = std::make_shared<Job>();
   job->id = new_id("job");
   job->kind = "shot.frame";
@@ -585,12 +872,14 @@ Result<json> Engine::Impl::shot_frame(const json &params) {
   jobs[job->id] = job;
   const std::string layout = layout_hash(w), project_ref = w.project_ref, shot_id = w.ref.shot, name = w.shot.value("name", w.ref.shot);
   const std::string new_prompt = w.prompt != w.shot.value("prompt", std::string()) ? w.prompt : std::string();
-  job->thread = std::thread([this, job, image_params, path, layout, project_ref, shot_id, name, new_prompt, queue = finished] {
+  const int retries = params.value("retries", 1);
+  job->thread = std::thread([this, job, image_params, guides, retries, layout, project_ref, shot_id, name, new_prompt, queue = finished] {
     prof::set_thread_name("atm-shot-frame");
-    auto made = gen_image(image_params);
+    auto made = checked_frame(image_params, guides, retries);
     if (!made)
       return finish_job(job, &made.error());
-    const json frame = {{"path", path}, {"seed", made->value("seed", json())}, {"layout", layout}, {"image_model", made->value("model", std::string())}};
+    json frame = std::move(*made);
+    frame["layout"] = layout;
     Finished f;
     f.project = project_ref;
     f.apply = [this, job, frame, project_ref, shot_id, name, new_prompt] {
@@ -635,13 +924,14 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const json kept = w.shot.value("frame", json());
   std::error_code ec;
   const bool reuse = kept.is_object() && kept.value("layout", std::string()) == layout && !params.value("new_frame", false) &&
-                     !params.contains("strength") && !params.contains("image_model") &&
+                     !params.contains("strength") && !params.contains("image_model") && !params.contains("strengths") && !params.contains("strength_map") &&
                      fs::exists(to_path(kept.value("path", std::string())), ec);
   json guides, ops = prompt_ops(w), frame;
   if (reuse) {
     json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}};
-    if (params.contains("sequence"))
-      render_params["sequence"] = params["sequence"];
+    for (const char *key : {"sequence", "floor_lines", "shadows"})
+      if (params.contains(key))
+        render_params[key] = params[key];
     ATM_TRY(json drawn, shot_render(render_params)); // the words of where each one is (the pictures are drawn again: milliseconds)
     guides = std::move(drawn);
     frame = kept;
@@ -661,6 +951,11 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   const std::string move = gen::camera_follows(w.shot) ? gen::camera_follow_words(w.scene, w.shot, w.cast, seconds) : gen::camera_move_words(w.shot, seconds);
   const std::string action = gen::action_words(w.scene, w.shot, w.cast, seconds);
   json warnings = json::array();
+  for (const json &warn : guides.value("warnings", json::array())) // the guides' own (nothing behind them, Step 14b)
+    warnings.push_back(warn);
+  if (frame.contains("checks")) // what the first frame's checks found (Step 14c)
+    for (const json &problem : frame["checks"].value("problems", json::array()))
+      warnings.push_back(problem);
   for (const std::string &warn : gen::action_warnings(w.scene, w.shot, w.cast, seconds))
     warnings.push_back(warn);
   for (const std::string &warn : gen::line_warnings(w.scene, w.shot, w.cast, params.contains("seconds") ? seconds : 0.0))
@@ -680,8 +975,9 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   json end_guides = json::object(), end_frame = json();
   if (moves) {
     json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}, {"at", "end"}};
-    if (params.contains("sequence"))
-      render_params["sequence"] = params["sequence"];
+    for (const char *key : {"sequence", "floor_lines", "shadows"})
+      if (params.contains(key))
+        render_params[key] = params[key];
     ATM_TRY(json drawn, shot_render(render_params));
     end_guides = std::move(drawn);
   }
@@ -695,15 +991,11 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     } else {
       const std::string path = to_utf8(w.pr->dir / ".attome" / "frames" /
                                        fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_end_" + new_id("f").substr(2, 10) + ".png"));
-      json image_params = {{"prompt", (end_words.poses.empty() ? "" : end_words.poses + " ") + w.prompt + (end_words.plain.empty() ? "" : "\n\n" + end_words.plain)},
-                           {"start_image", end_guides["colour"]}, {"output", path}};
+      json end_params = params;
       if (frame.value("seed", json()).is_number_integer())
-        image_params["seed"] = frame["seed"];
-      for (const char *key : {"strength"})
-        if (params.contains(key))
-          image_params[key] = params[key];
-      if (params.contains("image_model"))
-        image_params["model"] = params["image_model"];
+        end_params["seed"] = frame["seed"];
+      ATM_TRY(json image_params, frame_image(end_guides, (end_words.poses.empty() ? "" : end_words.poses + " ") + w.prompt + (end_words.plain.empty() ? "" : "\n\n" + end_words.plain),
+                                             end_params, path));
       ATM_TRY(json made, gen_image(image_params));
       end_frame = {{"path", path}, {"seed", made.value("seed", json())}, {"layout", layout}, {"image_model", made.value("model", std::string())}};
       ops.push_back(set_op(w.ref.shot, w.shot, "end_frame", end_frame));
@@ -960,7 +1252,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   }
   struct FrameWork {
     std::string shot, name, path, layout;
-    json image;
+    json image, guides;
     bool end = false; // the end frame of a shot that moves (end_frame), made with the seed of the shot's first frame
   };
   std::vector<FrameWork> frames;
@@ -980,8 +1272,9 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       if (end ? (!end_wanted || end_ok) : start_ok)
         continue; // up to date: shot.generate uses it
       json render_params = {{"project", w.project_ref}, {"shot", id}, {"scene", scene_id}};
-      if (params.contains("sequence"))
-        render_params["sequence"] = params["sequence"];
+      for (const char *key : {"sequence", "floor_lines", "shadows"})
+        if (params.contains(key))
+          render_params[key] = params[key];
       if (end)
         render_params["at"] = "end";
       ATM_TRY(json guides, shot_render(render_params));
@@ -992,11 +1285,9 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       f.name = w.shot.value("name", id);
       f.layout = layout;
       f.path = to_utf8(w.pr->dir / ".attome" / "frames" / fs::path(std::u8string(id.begin(), id.end())).concat((end ? "_end_" : "_") + new_id("f").substr(2, 10) + ".png"));
-      f.image = {{"prompt", (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
-                 {"start_image", guides["colour"]}, {"output", f.path}};
-      if (params.contains("seed"))
-        f.image["seed"] = params["seed"];
-      else if (end && start_ok && kept.value("seed", json()).is_number_integer())
+      ATM_TRY(f.image, frame_image(guides, (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain), params, f.path));
+      f.guides = guides;
+      if (!params.contains("seed") && end && start_ok && kept.value("seed", json()).is_number_integer())
         f.image["seed"] = kept["seed"]; // the end as the start was made
       frames.push_back(std::move(f));
     }
@@ -1016,7 +1307,8 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       shot_params[key] = params[key];
   shot_params["model"] = model;
   const std::string project_ref = to_utf8(pr->dir), scene_name = scene.value("name", scene_id);
-  job->thread = std::thread([this, job, frames, order, scene_id, scene_name, project_ref, shot_params, task, cuts, queue = finished]() mutable {
+  const int retries = params.value("retries", 1);
+  job->thread = std::thread([this, job, frames, order, scene_id, scene_name, project_ref, shot_params, task, cuts, retries, queue = finished]() mutable {
     prof::set_thread_name("atm-scene-generate");
     // 1. The first frames, one after another.
     std::vector<json> made(frames.size());
@@ -1032,10 +1324,11 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
       }
       if (frames[i].end && !frames[i].image.contains("seed") && i > 0 && frames[i - 1].shot == frames[i].shot && made[i - 1].value("seed", json()).is_number_integer())
         frames[i].image["seed"] = made[i - 1]["seed"]; // the start made just before: the same seed
-      auto image = gen_image(frames[i].image);
+      auto image = checked_frame(frames[i].image, frames[i].guides, retries);
       if (!image)
         return finish_job(job, &image.error());
-      made[i] = {{"path", frames[i].path}, {"seed", image->value("seed", json())}, {"layout", frames[i].layout}, {"image_model", image->value("model", std::string())}};
+      made[i] = std::move(*image);
+      made[i]["layout"] = frames[i].layout;
       job->units_done.store(int64_t(i + 1));
     }
     // 2. On the engine's thread: the frames, the clips in order, one gen.run.
