@@ -364,75 +364,319 @@ double wrap180(double d) {
   return d;
 }
 
+// A ground vector turned by `degrees` the way turns go (0 faces +z, 90 faces +x).
+V3 turned(V3 v, double degrees) {
+  const double r = degrees * kPi / 180.0, c = std::cos(r), s = std::sin(r);
+  return {v.x * c + v.z * s, v.y, v.z * c - v.x * s};
+}
+
 struct State {
   V3 at;
   double turn = 0.0;
   std::string pose = "standing";
 };
 
-// A placement's action: its start and end, and when (in the action's 0..1) its walk ends and its turn ends; the pose changes after.
+double heading_of(V3 step) { return std::atan2(step.x, step.z) * 180.0 / kPi; }
+
+// A placement's action (Steps 10 and 13): from its start through its `via` points to its end (a walk of straight legs, facing
+// the way each leg goes), a stop of 0.8 s where it picks up its `take`, then the turn, then the hand (a put or a give, 1 s),
+// then the end's pose; each part gets a share of the action's 0..1 by its length (the walk at 1.2 m/s, a turn 0.6 s, a pose 1 s).
 struct Action {
+  bool has_end = false;
   State start, end;
-  bool walks = false, turns = false, poses = false;
-  double walk_to = 1.0, turn_to = 1.0, heading = 0.0;
+  std::vector<V3> path;         // the start, the via points, the end
+  std::vector<double> reach;    // when each point of the path is reached
+  std::vector<double> headings; // the way each leg goes (a leg too short to have one keeps the one before)
+  int stop_at = -1;             // the point of the path where it stops to pick up its take
+  double stop_from = 0.0, stop_to = 0.0;
+  bool walks = false, turns = false, poses = false, hands = false;
+  double walk_to = 1.0, turn_to = 1.0, hand_to = 1.0, heading = 0.0;
+  double seconds = 0.0; // the whole action at its own pace
+  std::string holds, take, leave, give_to; // leave: "put" | "give" | ""
 };
 
-Action action_of(const json &p) {
+Action action_of(const json &scene, const json &p) {
   Action a;
   a.start.at = point_of(p.value("position", json::array({0, 0, 0})));
   a.start.turn = p.value("turn", 0.0);
   a.start.pose = p.value("pose", std::string("standing"));
   a.end = a.start;
+  a.holds = p.value("holds", json()).is_string() ? p["holds"].get<std::string>() : std::string();
+  a.path = {a.start.at};
+  a.reach = {0.0};
   const json e = p.value("end", json());
   if (!e.is_object())
     return a;
+  a.has_end = true;
   if (is_point(e.value("position", json())))
     a.end.at = point_of(e["position"]);
   if (e.value("turn", json()).is_number())
     a.end.turn = e["turn"].get<double>();
   if (e.value("pose", json()).is_string())
     a.end.pose = e["pose"].get<std::string>();
-  const V3 step = minus(a.end.at, a.start.at);
-  const double metres = std::sqrt(dot(step, step));
-  a.walks = ground_length(step) > 0.3;
-  a.heading = std::atan2(step.x, step.z) * 180.0 / kPi;
+  if (e.value("via", json()).is_array())
+    for (const json &v : e["via"])
+      if (is_point(v))
+        a.path.push_back(point_of(v));
+  a.path.push_back(a.end.at);
+  a.take = e.value("take", json()).is_string() ? e["take"].get<std::string>() : std::string();
+  const json leave = e.value("leave", json());
+  if (leave == "put")
+    a.leave = "put";
+  else if (leave.is_object() && leave.value("give", json()).is_string()) {
+    a.leave = "give";
+    a.give_to = leave["give"].get<std::string>();
+  }
+  // The legs.
+  const size_t legs = a.path.size() - 1;
+  std::vector<double> length(legs);
+  double metres = 0.0, ground = 0.0, last = a.start.turn;
+  a.headings.resize(legs);
+  for (size_t i = 0; i < legs; ++i) {
+    const V3 step = minus(a.path[i + 1], a.path[i]);
+    length[i] = std::sqrt(dot(step, step));
+    metres += length[i];
+    ground += ground_length(step);
+    if (ground_length(step) > 0.01)
+      last = heading_of(step);
+    a.headings[i] = last;
+  }
+  a.walks = ground > 0.3;
+  if (a.walks)
+    for (size_t i = 0; i < legs; ++i) // a short first leg faces the way the walk goes
+      if (ground_length(minus(a.path[i + 1], a.path[i])) > 0.01) {
+        for (size_t j = 0; j < i; ++j)
+          a.headings[j] = a.headings[i];
+        break;
+      }
+  a.heading = legs > 0 ? a.headings[legs - 1] : a.start.turn;
   if (a.walks && !e.value("turn", json()).is_number())
     a.end.turn = a.heading; // no turn given: she ends facing the way she walked
   a.turns = std::abs(wrap180(a.end.turn - (a.walks ? a.heading : a.start.turn))) > 5.0;
   a.poses = a.end.pose != a.start.pose;
-  const double walk = metres > 0.01 ? std::max(0.5, metres / 1.2) : 0.0, turn = a.turns ? 0.6 : 0.0, pose = a.poses ? 1.0 : 0.0;
-  const double total = walk + turn + pose;
+  a.hands = !a.leave.empty();
+  // Where it stops to pick up its take: the point of the path nearest to the thing.
+  if (const json &thing = object_at(object_at(scene, "placements"), a.take.c_str()); !a.take.empty() && !thing.empty()) {
+    const V3 there = point_of(thing.value("position", json::array({0, 0, 0})));
+    double nearest = 1e30;
+    for (size_t i = 0; i < a.path.size(); ++i)
+      if (const double d = ground_length(minus(a.path[i], there)); d < nearest - 1e-9) {
+        nearest = d;
+        a.stop_at = int(i);
+      }
+  }
+  // The parts in seconds at their own pace, then as shares of 0..1.
+  const double walk = metres > 0.01 ? std::max(0.5, metres / 1.2) : 0.0;
+  double clock = 0.0;
+  a.reach.assign(a.path.size(), 0.0);
+  for (size_t i = 0; i < a.path.size(); ++i) {
+    a.reach[i] = clock;
+    if (int(i) == a.stop_at) {
+      a.stop_from = clock;
+      clock += 0.8;
+      a.stop_to = clock;
+    }
+    if (i < legs && metres > 0.01)
+      clock += walk * length[i] / metres;
+  }
+  const double walk_end = clock, turn_end = walk_end + (a.turns ? 0.6 : 0.0), hand_end = turn_end + (a.hands ? 1.0 : 0.0);
+  const double total = hand_end + (a.poses ? 1.0 : 0.0);
+  a.seconds = total;
   if (total > 0.0) {
-    a.walk_to = walk / total;
-    a.turn_to = (walk + turn) / total;
+    for (double &r : a.reach)
+      r /= total;
+    a.stop_from /= total;
+    a.stop_to /= total;
+    a.walk_to = walk_end / total;
+    a.turn_to = turn_end / total;
+    a.hand_to = hand_end / total;
   }
   return a;
 }
 
+// When it picks up its take, and when its hand part (put or give) happens: the middles of those parts.
+double take_time(const Action &a) { return (a.stop_from + a.stop_to) * 0.5; }
+double hand_time(const Action &a) { return (a.turn_to + a.hand_to) * 0.5; }
+
 State state_at(const Action &a, double t) {
+  if (!a.has_end)
+    return a.start;
   t = std::clamp(t, 0.0, 1.0);
   if (t <= 0.0)
     return a.start;
   if (t >= 1.0)
     return a.end;
   State s;
-  s.at = a.walk_to > 0.0 && t < a.walk_to ? lerp(a.start.at, a.end.at, t / a.walk_to) : a.end.at;
   const double after_walk = a.walks ? a.heading : a.start.turn;
-  if (t < a.walk_to)
-    s.turn = after_walk;
-  else if (t < a.turn_to)
+  if (t < a.walk_to) {
+    s.at = a.path.back();
+    s.turn = a.walks ? a.headings.front() : a.start.turn;
+    s.pose = a.walks ? "walking" : a.start.pose;
+    if (a.stop_at >= 0 && t >= a.stop_from && t < a.stop_to) { // stopped to pick something up
+      s.at = a.path[size_t(a.stop_at)];
+      s.turn = a.walks ? a.headings[size_t(std::max(0, a.stop_at - 1))] : a.start.turn;
+      s.pose = a.walks ? "standing" : a.start.pose;
+      return s;
+    }
+    for (size_t i = 0; i + 1 < a.path.size(); ++i) {
+      const double from = int(i) == a.stop_at ? a.stop_to : a.reach[i], to = a.reach[i + 1];
+      if (t < to || i + 2 == a.path.size()) {
+        s.at = to > from ? lerp(a.path[i], a.path[i + 1], std::clamp((t - from) / (to - from), 0.0, 1.0)) : a.path[i + 1];
+        if (a.walks)
+          s.turn = a.headings[i];
+        break;
+      }
+    }
+    return s;
+  }
+  s.at = a.end.at;
+  if (t < a.turn_to)
     s.turn = after_walk + wrap180(a.end.turn - after_walk) * (t - a.walk_to) / (a.turn_to - a.walk_to);
   else
     s.turn = a.end.turn;
-  if (t < a.walk_to && a.walks)
-    s.pose = "walking";
-  else if (a.poses && t >= a.turn_to + (1.0 - a.turn_to) * 0.5)
+  if (a.poses && t >= a.hand_to + (1.0 - a.hand_to) * 0.5)
     s.pose = a.end.pose;
   else
     s.pose = a.walks ? "standing" : a.start.pose; // after a walk, standing until the end's pose
   return s;
 }
 
+// The thing a person has in the hand: what they hold from the start, else what they pick up (one at a time, Step 13).
+std::string own_thing(const Action &a) { return !a.holds.empty() ? a.holds : a.take; }
+
+bool is_person(const json &cast, const json &placement) {
+  const json &entry = object_at(cast, text_at(placement, "entry").c_str());
+  return !entry.empty() && entry.value("kind", std::string("character")) == "character";
+}
+
+// A thing anyone holds or picks up in the scene's action: it is not where it was placed all through, so it is not named as a
+// place to walk to.
+bool thing_moves(const json &scene, const std::string &thing) {
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (p->value("holds", json()) == thing)
+      return true;
+    const json e = p->value("end", json());
+    if (e.is_object() && e.value("take", json()) == thing)
+      return true;
+  }
+  return false;
+}
+
+// A thing small enough to hold (its stand-in under 30 cm every way): not a place to walk to, pass, sit on or put things on.
+bool small_thing(const json &entry) {
+  if (entry.contains("model") || !entry.value("stand_in", json()).is_object())
+    return false; // a model's size is not known here; a thing without a stand-in of its own is not taken as small
+  const json size = stand_in_spec(entry).value("size_m", json());
+  return size.is_array() && size.size() == 3 && std::all_of(size.begin(), size.end(), [](const json &v) { return v.is_number() && v.get<double>() < 0.3; });
+}
+
+// The nearest placed thing (not a person, not a place, not `except`, not one that is carried, not a small one) within `within` metres
+// of `at`, by its placement ID; empty when none.
+std::string support_near(const json &scene, const json &cast, V3 at, const std::string &except, double within) {
+  std::string best;
+  double nearest = within;
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
+    if (entry.empty() || entry.value("kind", std::string("character")) != "prop" || p.key() == except || thing_moves(scene, p.key()) ||
+        small_thing(entry))
+      continue;
+    const double d = ground_length(minus(point_of(p->value("position", json::array({0, 0, 0}))), at));
+    if (d < nearest) {
+      nearest = d;
+      best = p.key();
+    }
+  }
+  return best;
+}
+
+double entry_height(const json &cast, const json &placement, double fallback) {
+  const json &entry = object_at(cast, text_at(placement, "entry").c_str());
+  const json spec = entry.empty() ? json() : stand_in_spec(entry);
+  if (spec.is_object() && spec.value("height_m", json()).is_number())
+    return spec["height_m"].get<double>();
+  if (spec.is_object() && spec.value("size_m", json()).is_array() && spec["size_m"].size() == 3 && spec["size_m"][1].is_number())
+    return spec["size_m"][1].get<double>();
+  return fallback;
+}
+
+// Where a thing is and who has it at the action's time t (Step 13).
+struct ThingState {
+  V3 at;
+  double turn = 0.0;
+  std::string held_by, put_on; // put_on: the placement it was put down on ("" on the ground)
+  bool put = false;
+};
+
+ThingState thing_state(const json &scene, const json &cast, const std::string &thing, double t) {
+  const json &placements = object_at(scene, "placements");
+  const json &own = object_at(placements, thing.c_str());
+  ThingState st;
+  st.at = point_of(own.value("position", json::array({0, 0, 0})));
+  st.turn = own.value("turn", 0.0);
+  struct Event {
+    double t;
+    std::string who;
+    bool take;
+  };
+  std::vector<Event> events;
+  std::map<std::string, Action> actions;
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (!is_person(cast, *p))
+      continue;
+    const Action act = action_of(scene, *p);
+    if (act.holds == thing && st.held_by.empty())
+      st.held_by = p.key();
+    if (act.take == thing && act.stop_at >= 0)
+      events.push_back({take_time(act), p.key(), true});
+    if (act.hands && own_thing(act) == thing)
+      events.push_back({hand_time(act), p.key(), false});
+    actions.emplace(p.key(), act);
+  }
+  std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) { return a.t < b.t; });
+  for (const Event &ev : events) {
+    if (ev.t > t + 1e-12)
+      break;
+    if (ev.take) {
+      st.held_by = ev.who;
+      continue;
+    }
+    if (st.held_by != ev.who)
+      continue; // a put or a give of a thing it no longer has
+    const Action &act = actions.at(ev.who);
+    const State by = state_at(act, ev.t);
+    if (act.leave == "give") {
+      st.held_by = act.give_to;
+      continue;
+    }
+    // Put down: on the thing within a metre of where it stands, at its top; else on the ground 0.4 m in front of it.
+    st.held_by.clear();
+    st.put = true;
+    const V3 front = turned(V3{0, 0, 1}, by.turn);
+    const V3 spot{by.at.x + front.x * 0.4, by.at.y, by.at.z + front.z * 0.4};
+    st.put_on = support_near(scene, cast, by.at, thing, 1.0);
+    if (!st.put_on.empty()) {
+      const json &under = object_at(placements, st.put_on.c_str());
+      const V3 u = point_of(under.value("position", json::array({0, 0, 0})));
+      const double reach = 0.25; // keep it on the thing: within a quarter metre of its middle, towards the one who puts it
+      const V3 d = minus(spot, u);
+      const double n = ground_length(d), k = n > reach ? reach / n : 1.0;
+      st.at = {u.x + d.x * k, u.y + entry_height(cast, under, 0.75), u.z + d.z * k};
+    } else
+      st.at = {spot.x, 0.0, spot.z};
+    st.turn = by.turn;
+  }
+  if (!st.held_by.empty()) { // in the right hand of whoever has it
+    const json &holder = object_at(placements, st.held_by.c_str());
+    const State by = state_at(actions.count(st.held_by) ? actions.at(st.held_by) : action_of(scene, holder), t);
+    const V3 front = turned(V3{0, 0, 1}, by.turn), right = cross(front, V3{0, 1, 0});
+    const double h = entry_height(cast, holder, 1.7), own_h = entry_height(cast, own, 0.2); // held at its middle
+    st.at = {by.at.x + right.x * 0.25 + front.x * 0.1, by.at.y + h * (by.pose == "sitting" ? 0.3 : 0.42) - own_h * 0.5, by.at.z + right.z * 0.25 + front.z * 0.1};
+    st.turn = by.turn;
+  }
+  return st;
+}
 // "the bench" for a plain name; a name of its own ("Grandpa's Chair") as it is written.
 std::string the_name(const std::string &name) {
   if (name.empty())
@@ -446,25 +690,6 @@ std::string the_name(const std::string &name) {
 }
 
 double overlap(double a0, double a1, double b0, double b1) { return std::max(0.0, std::min(a1, b1) - std::max(a0, b0)); }
-
-// The nearest placed thing (not a person) within a metre of `at` on the ground, by its cast name; empty when none.
-std::string thing_near(const json &scene, const json &cast, V3 at) {
-  std::string best;
-  double nearest = 1.0;
-  const json &placements = object_at(scene, "placements");
-  for (auto p = placements.begin(); p != placements.end(); ++p) {
-    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
-    if (entry.empty() || entry.value("kind", std::string("character")) == "character" || entry.value("kind", std::string()) == "location")
-      continue;
-    const V3 there = point_of(p->value("position", json::array({0, 0, 0})));
-    const double d = ground_length(minus(there, at));
-    if (d < nearest) {
-      nearest = d;
-      best = text_at(entry, "name");
-    }
-  }
-  return best;
-}
 
 std::string pose_change_words(const std::string &from, const std::string &to) {
   if (to == "sitting")
@@ -508,12 +733,103 @@ bool followed_by_moving_camera(const json &shot, const std::string &placement) {
   return follow_how(shot) == "move" && std::find(who.begin(), who.end(), placement) != who.end();
 }
 
-// One person's part of the action in a shot: the words, and how fast the walk and the pose change are.
+// One person's part of the action in a shot: the words, and how fast the walk, the pick up, the hand and the pose change are.
 struct PersonPart {
   std::string name, words, rest; // rest: the words after the name
-  double walk_metres = 0.0, walk_seconds = 0.0, pose_seconds = -1.0;
-  std::string pose_change;
+  double walk_metres = 0.0, walk_seconds = 0.0, pose_seconds = -1.0, take_seconds = -1.0, hand_seconds = -1.0;
+  std::string pose_change, take_words, hand_words;
 };
+
+std::string placed_name(const json &scene, const json &cast, const std::string &placement) {
+  return text_at(object_at(cast, text_at(object_at(object_at(scene, "placements"), placement.c_str()), "entry").c_str()), "name");
+}
+
+// The way a piece of walk goes, as the camera at the shot's start sees it; `followed`: the camera goes with them (Step 12), so they
+// stay in the frame and do not cross it.
+std::string way_words(V3 step, V3 forward, V3 right, bool followed) {
+  const double ahead = dot(step, forward), side = dot(step, right);
+  if (std::abs(ahead) >= std::abs(side))
+    return ahead < 0.0 ? "towards the camera" : "away from the camera";
+  if (followed)
+    return side > 0.0 ? "to the right" : "to the left";
+  return side > 0.0 ? "across the frame from left to right" : "across the frame from right to left";
+}
+
+double distance_to_segment(V3 p, V3 a, V3 b) {
+  const V3 ab{b.x - a.x, 0.0, b.z - a.z}, ap{p.x - a.x, 0.0, p.z - a.z};
+  const double len = ab.x * ab.x + ab.z * ab.z, k = len > 1e-12 ? std::clamp((ap.x * ab.x + ap.z * ab.z) / len, 0.0, 1.0) : 0.0;
+  return ground_length(V3{ap.x - ab.x * k, 0.0, ap.z - ab.z * k});
+}
+
+// A piece of walk through `points` (where it is when the piece starts in the shot, the path's points passed, where it is when it
+// ends) in `secs` seconds: "walks round the table to the door", "walks past the lamp", "walks towards the camera, then to the left".
+// `goal`: the placement it walks to ("to", or "towards" when it gets there only in a later shot), empty when none.
+std::string walk_piece_words(const json &scene, const json &cast, const std::vector<V3> &points, double secs, const std::string &goal, bool arrives,
+                             V3 forward, V3 right, bool followed, double &metres) {
+  metres = 0.0;
+  std::vector<V3> legs; // legs within 30 degrees of each other are one
+  for (size_t i = 0; i + 1 < points.size(); ++i) {
+    const V3 step = minus(points[i + 1], points[i]);
+    metres += ground_length(step);
+    if (ground_length(step) < 0.05)
+      continue;
+    if (!legs.empty() && std::abs(wrap180(heading_of(step) - heading_of(legs.back()))) < 30.0)
+      legs.back() = {legs.back().x + step.x, legs.back().y + step.y, legs.back().z + step.z};
+    else
+      legs.push_back(step);
+  }
+  const double speed = metres / std::max(0.2, secs);
+  std::string text = speed < 0.8 ? "walks slowly" : speed < 1.8 ? "walks" : speed < 3.0 ? "hurries" : "runs";
+  // Round a thing: the straight way from the piece's start to its end goes through (near) it, and the path goes round it; as the
+  // camera sees it, behind it or in front of it when the path passes on its far or near side.
+  std::string by;
+  if (legs.size() > 1) {
+    double best = 1e30;
+    const json &placements = object_at(scene, "placements");
+    for (auto p = placements.begin(); p != placements.end(); ++p) {
+      const json &entry = object_at(cast, text_at(*p, "entry").c_str());
+      if (entry.value("kind", std::string()) != "prop" || p.key() == goal || thing_moves(scene, p.key()))
+        continue;
+      const V3 c = point_of(p->value("position", json::array({0, 0, 0})));
+      const double chord = distance_to_segment(c, points.front(), points.back());
+      double path = 1e30;
+      V3 nearest = points.front(); // the path's nearest point to it, of its points and its legs' middles
+      for (size_t i = 0; i < points.size(); ++i) {
+        const V3 middle = i + 1 < points.size() ? lerp(points[i], points[i + 1], 0.5) : points[i];
+        if (i + 1 < points.size())
+          path = std::min(path, distance_to_segment(c, points[i], points[i + 1]));
+        for (const V3 &q : {points[i], middle})
+          if (ground_length(minus(q, c)) < ground_length(minus(nearest, c)))
+            nearest = q;
+      }
+      if (chord < 0.8 && path > chord + 0.2 && chord < best) {
+        best = chord;
+        const V3 side = minus(nearest, c);
+        const double ahead = dot(side, forward), across = dot(side, right);
+        const std::string name = the_name(text_at(entry, "name"));
+        by = std::abs(ahead) > std::abs(across) ? (ahead > 0.0 ? "behind " : "in front of ") + name : "round " + name;
+      }
+    }
+  }
+  // Past a thing: a point it walks through within 1.5 m of one.
+  if (by.empty())
+    for (size_t i = 1; i + 1 < points.size() && by.empty(); ++i)
+      if (const std::string near = support_near(scene, cast, points[i], goal, 1.5); !near.empty())
+        by = "past " + the_name(placed_name(scene, cast, near));
+  if (!by.empty())
+    text += " " + by;
+  if (!goal.empty())
+    text += (arrives ? " to " : " towards ") + the_name(placed_name(scene, cast, goal));
+  else if (by.empty()) {
+    std::vector<std::string> ways; // the way of each leg as the camera sees it; two the same in a row are one
+    for (const V3 &leg : legs)
+      if (const std::string way = way_words(leg, forward, right, followed); ways.empty() || ways.back() != way)
+        ways.push_back(way);
+    for (size_t i = 0; i < ways.size() && i < 3; ++i)
+      text += (i == 0 ? " " : ", then ") + ways[i];
+  }
+  return text;
+}
 
 std::vector<PersonPart> person_parts(const json &scene, const json &shot, const json &cast, double seconds) {
   std::vector<PersonPart> out;
@@ -525,41 +841,57 @@ std::vector<PersonPart> person_parts(const json &scene, const json &shot, const 
   const V3 forward = unit(V3{ts.x - ps.x, 0.0, ts.z - ps.z}), right = unit(cross(forward, V3{0, 1, 0}));
   const json &placements = object_at(scene, "placements");
   for (auto p = placements.begin(); p != placements.end(); ++p) {
-    const json &entry = object_at(cast, text_at(*p, "entry").c_str());
-    if (entry.empty() || entry.value("kind", std::string("character")) != "character" || !p->value("end", json()).is_object())
+    if (!is_person(cast, *p) || !p->value("end", json()).is_object())
       continue;
-    const Action act = action_of(*p);
+    const Action act = action_of(scene, *p);
     PersonPart part;
-    part.name = text_at(entry, "name");
+    part.name = text_at(object_at(cast, text_at(*p, "entry").c_str()), "name");
     std::vector<std::string> parts;
-    std::string destination;
-    // The walk, the part of it in the shot.
-    const double walking = act.walks ? overlap(0.0, act.walk_to, a, b) : 0.0;
-    if (walking > 1e-6) {
-      const State s0 = state_at(act, std::max(a, 0.0)), s1 = state_at(act, std::min(b, act.walk_to));
-      const V3 step = minus(s1.at, s0.at);
-      part.walk_metres = ground_length(step);
-      part.walk_seconds = walking * per;
-      const double speed = part.walk_metres / std::max(0.2, part.walk_seconds);
-      std::string verb = speed < 0.8 ? "walks slowly" : speed < 1.8 ? "walks" : speed < 3.0 ? "hurries" : "runs";
-      destination = thing_near(scene, cast, act.end.at);
-      if (!destination.empty())
-        verb += (b >= act.walk_to - 1e-9 ? " to " : " towards ") + the_name(destination);
-      else if (followed_by_moving_camera(shot, p.key())) {
-        // the camera goes with them (Step 12): they stay in the frame, so not "across the frame"; the way they walk as the camera sees it
-        const double ahead = dot(step, forward), side = dot(step, right);
-        if (std::abs(ahead) >= std::abs(side))
-          verb += ahead < 0.0 ? " towards the camera" : " away from the camera";
-        else
-          verb += side > 0.0 ? " to the right" : " to the left";
-      } else {
-        const double ahead = dot(step, forward), side = dot(step, right);
-        if (std::abs(ahead) >= std::abs(side))
-          verb += ahead < 0.0 ? " towards the camera" : " away from the camera";
-        else
-          verb += side > 0.0 ? " across the frame from left to right" : " across the frame from right to left";
+    const bool followed = followed_by_moving_camera(shot, p.key());
+    const std::string thing = own_thing(act), thing_words = thing.empty() ? std::string() : the_name(placed_name(scene, cast, thing));
+    const bool takes = act.stop_at >= 0;
+    const std::string take_from =
+        takes ? support_near(scene, cast, point_of(object_at(placements, act.take.c_str()).value("position", json::array({0, 0, 0}))), act.take, 1.0) : std::string();
+    const std::string end_goal = support_near(scene, cast, act.end.at, "", 1.0);
+    std::string last_goal;
+    // The walk: one piece, or two with the stop to pick something up between them.
+    struct Piece {
+      double from, to;
+      std::string goal;
+    };
+    std::vector<Piece> pieces;
+    if (takes)
+      pieces = {{0.0, act.stop_from, take_from.empty() ? act.take : take_from}, {act.stop_to, act.walk_to, end_goal}};
+    else
+      pieces = {{0.0, act.walk_to, end_goal}};
+    for (size_t k = 0; k < pieces.size(); ++k) {
+      const Piece &piece = pieces[k];
+      const double t0 = std::max(a, piece.from), t1 = std::min(b, piece.to);
+      if (act.walks && t1 - t0 > 1e-6) {
+        std::vector<V3> points = {state_at(act, t0).at};
+        for (size_t i = 0; i < act.path.size(); ++i)
+          if (act.reach[i] > t0 + 1e-9 && act.reach[i] < t1 - 1e-9)
+            points.push_back(act.path[i]);
+        points.push_back(state_at(act, t1).at);
+        double metres = 0.0;
+        const std::string words = walk_piece_words(scene, cast, points, (t1 - t0) * per, piece.goal, b >= piece.to - 1e-9, forward, right, followed, metres);
+        if (metres > 0.05) {
+          parts.push_back(words);
+          part.walk_metres += metres;
+          part.walk_seconds += (t1 - t0) * per;
+          last_goal = piece.goal;
+        }
       }
-      parts.push_back(verb);
+      // The pick up, after the first piece.
+      if (k == 0 && takes && a < take_time(act) && b >= take_time(act)) {
+        std::string words = "picks up " + the_name(placed_name(scene, cast, act.take));
+        if (!take_from.empty() && last_goal != take_from)
+          words += " from " + the_name(placed_name(scene, cast, take_from));
+        parts.push_back(words);
+        part.take_words = words;
+        part.take_seconds = overlap(act.stop_from, act.stop_to, a, b) * per;
+        last_goal.clear();
+      }
     }
     // The turn after the walk.
     if (act.turns && overlap(act.walk_to, act.turn_to, a, b) > 1e-6) {
@@ -570,19 +902,32 @@ std::vector<PersonPart> person_parts(const json &scene, const json &shot, const 
       else if (std::abs(delta) > 45.0)
         parts.push_back(delta > 0.0 ? "turns left" : "turns right");
     }
+    // The hand: puts it down, or hands it over.
+    if (act.hands && !thing.empty() && a < hand_time(act) && b >= hand_time(act)) {
+      std::string words;
+      if (act.leave == "give")
+        words = "hands " + thing_words + " to " + placed_name(scene, cast, act.give_to);
+      else {
+        words = "puts " + thing_words + " down";
+        if (const std::string on = support_near(scene, cast, act.end.at, thing, 1.0); !on.empty())
+          words += on == last_goal ? " on it" : " on " + the_name(placed_name(scene, cast, on));
+      }
+      parts.push_back(words);
+      part.hand_words = words;
+      part.hand_seconds = overlap(act.turn_to, act.hand_to, a, b) * per;
+    }
     // The pose change, at the middle of its part.
-    const double change = act.turn_to + (1.0 - act.turn_to) * 0.5;
+    const double change = act.hand_to + (1.0 - act.hand_to) * 0.5;
     if (act.poses && a < change && b >= change) {
       std::string words = pose_change_words(act.walks ? "standing" : act.start.pose, act.end.pose);
       if (!words.empty()) {
         if (act.end.pose == "sitting") {
-          const std::string seat = thing_near(scene, cast, act.end.at);
-          if (!seat.empty())
-            words += seat == destination ? " on it" : " on " + the_name(seat);
+          if (const std::string seat = support_near(scene, cast, act.end.at, "", 1.0); !seat.empty())
+            words += seat == last_goal ? " on it" : " on " + the_name(placed_name(scene, cast, seat));
         }
         parts.push_back(words);
         part.pose_change = words;
-        part.pose_seconds = overlap(act.turn_to, 1.0, a, b) * per;
+        part.pose_seconds = overlap(act.hand_to, 1.0, a, b) * per;
       }
     }
     if (parts.empty())
@@ -596,9 +941,38 @@ std::vector<PersonPart> person_parts(const json &scene, const json &shot, const 
 
 } // namespace
 
-json placement_at(const json &placement, double t) {
-  const State s = state_at(action_of(placement), t);
+json placement_at(const json &scene, const json &placement, double t) {
+  const State s = state_at(action_of(scene, placement), t);
   return {{"position", point_json(s.at)}, {"turn", std::round(s.turn * 10.0) / 10.0}, {"pose", s.pose}};
+}
+
+json thing_at(const json &scene, const json &cast, const std::string &placement, double t) {
+  const ThingState st = thing_state(scene, cast, placement, t);
+  json out = {{"position", point_json(st.at)}, {"turn", std::round(st.turn * 10.0) / 10.0}};
+  if (!st.held_by.empty())
+    out["held_by"] = st.held_by;
+  if (st.put)
+    out["put_on"] = st.put_on.empty() ? json(nullptr) : json(st.put_on);
+  return out;
+}
+
+json where_at(const json &scene, const json &cast, const std::string &placement, double t) {
+  const json &p = object_at(object_at(scene, "placements"), placement.c_str());
+  if (p.empty())
+    return json();
+  if (is_person(cast, p))
+    return placement_at(scene, p, t);
+  json out = thing_at(scene, cast, placement, t);
+  out["pose"] = p.value("pose", std::string("standing"));
+  return out;
+}
+
+std::string held_by(const json &scene, const json &cast, const std::string &person, double t) {
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p)
+    if (!is_person(cast, *p) && thing_moves(scene, p.key()) && thing_state(scene, cast, p.key(), t).held_by == person)
+      return p.key();
+  return {};
 }
 
 bool placement_moves(const json &placement) { return placement.is_object() && placement.value("end", json()).is_object(); }
@@ -624,7 +998,7 @@ bool action_moves(const json &scene, const json &shot) {
   for (auto p = placements.begin(); p != placements.end(); ++p) {
     if (!placement_moves(*p))
       continue;
-    const Action act = action_of(*p);
+    const Action act = action_of(scene, *p);
     const State s0 = state_at(act, a), s1 = state_at(act, b);
     if (std::sqrt(dot(minus(s1.at, s0.at), minus(s1.at, s0.at))) > 0.01 || std::abs(wrap180(s1.turn - s0.turn)) > 1.0 || s0.pose != s1.pose)
       return true;
@@ -677,6 +1051,28 @@ std::vector<std::string> action_warnings(const json &scene, const json &shot, co
     if (part.pose_seconds >= 0.0 && part.pose_seconds < 1.0)
       out.push_back(part.name + " " + part.pose_change + " in " + number(part.pose_seconds) +
                     " s: this will look rushed. Give the shot more seconds, or more of the action after the walk.");
+    if (part.take_seconds >= 0.0 && part.take_seconds < 0.75) // Step 13: the hands need time too
+      out.push_back(part.name + " " + part.take_words + " in " + number(part.take_seconds) +
+                    " s: this will look rushed. Give the shot more seconds, or a smaller part of the action.");
+    if (part.hand_seconds >= 0.0 && part.hand_seconds < 0.8)
+      out.push_back(part.name + " " + part.hand_words + " in " + number(part.hand_seconds) +
+                    " s: this will look rushed. Give the shot more seconds, or a smaller part of the action.");
+  }
+  // A give between two who are not near each other then (Step 13).
+  const auto [a, b] = shot_span(shot);
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (!is_person(cast, *p))
+      continue;
+    const Action act = action_of(scene, *p);
+    const json &to = object_at(placements, act.give_to.c_str());
+    if (act.leave != "give" || to.empty() || own_thing(act).empty() || !(a < hand_time(act) && b >= hand_time(act)))
+      continue;
+    const V3 from = state_at(act, hand_time(act)).at, there = state_at(action_of(scene, to), hand_time(act)).at;
+    if (const double apart = ground_length(minus(there, from)); apart > 1.2)
+      out.push_back(placed_name(scene, cast, p.key()) + " and " + placed_name(scene, cast, act.give_to) + " are " + number(apart) +
+                    " m apart when " + the_name(placed_name(scene, cast, own_thing(act))) +
+                    " is handed over. Bring them within a metre of each other: move where one of them ends.");
   }
   return out;
 }
@@ -704,7 +1100,7 @@ bool follow_middle(const json &scene, const json &shot, double t, V3 &out) {
     const json &p = object_at(placements, who.c_str());
     if (p.empty())
       continue;
-    const V3 at = point_of(placement_at(p, t)["position"]);
+    const V3 at = point_of(placement_at(scene, p, t)["position"]);
     sum = {sum.x + at.x, sum.y + at.y, sum.z + at.z};
     ++n;
   }
@@ -718,12 +1114,6 @@ std::string one_decimal_text(double v) {
   char buf[32];
   std::snprintf(buf, sizeof buf, "%.1f", v);
   return buf;
-}
-
-// A ground vector turned by `degrees` the way turns go (0 faces +z, 90 faces +x).
-V3 turned(V3 v, double degrees) {
-  const double r = degrees * kPi / 180.0, c = std::cos(r), s = std::sin(r);
-  return {v.x * c + v.z * s, v.y, v.z * c - v.x * s};
 }
 
 } // namespace
@@ -778,7 +1168,7 @@ std::string camera_follow_words(const json &scene, const json &shot, const json 
     std::vector<V3> at;
     for (const std::string &who : followed(shot))
       if (const json &p = object_at(placements, who.c_str()); !p.empty())
-        at.push_back(point_of(placement_at(p, action_time(shot, i / 10.0))["position"]));
+        at.push_back(point_of(placement_at(scene, p, action_time(shot, i / 10.0))["position"]));
     for (size_t a = 0; a < at.size(); ++a)
       for (size_t b = a + 1; b < at.size(); ++b)
         together = together && ground_length(minus(at[a], at[b])) <= 1.5;
@@ -805,11 +1195,8 @@ double walk_seconds(const json &scene, const json &shot) {
   for (auto p = placements.begin(); p != placements.end(); ++p) {
     if (!placement_moves(*p))
       continue;
-    const Action act = action_of(*p);
-    const V3 step = minus(act.end.at, act.start.at);
-    const double metres = std::sqrt(dot(step, step));
-    const double total = (metres > 0.01 ? std::max(0.5, metres / 1.2) : 0.0) + (act.turns ? 0.6 : 0.0) + (act.poses ? 1.0 : 0.0);
-    longest = std::max(longest, total * (b - a));
+    const Action act = action_of(scene, *p);
+    longest = std::max(longest, act.seconds * (b - a));
   }
   return longest;
 }
@@ -903,7 +1290,7 @@ std::vector<Person> people_at(const json &scene, const json &cast, double t) {
     const json &entry = object_at(cast, text_at(*p, "entry").c_str());
     if (entry.empty() || entry.value("kind", std::string("character")) != "character")
       continue;
-    const json now = placement_at(*p, t);
+    const json now = placement_at(scene, *p, t);
     out.push_back({p.key(), text_at(*p, "entry"), text_at(entry, "name"), point_of(now["position"]), now.value("turn", 0.0)});
   }
   return out;
@@ -1180,6 +1567,85 @@ void check_world(const json &scenes, const json &cast, std::vector<Problem> &out
             add(pid + "/end/pose", pid, "The end pose of " + pid + " is not one of the poses.",
                 "Use standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down.");
         }
+      }
+    }
+    // Paths and things (Step 13): via points, what a person holds, takes and leaves; one thing at a time, one holder for a thing.
+    {
+      const json &placements = object_at(*s, "placements");
+      const auto kind_of = [&](const json &v) -> std::string {
+        if (!v.is_string() || !placements.contains(v.get<std::string>()))
+          return {};
+        const json *entry = in_cast(placements[v.get<std::string>()].value("entry", json()));
+        return entry ? entry->value("kind", std::string("character")) : std::string();
+      };
+      std::map<std::string, std::string> holder; // thing -> the first person who holds or takes it
+      for (auto p = placements.begin(); p != placements.end(); ++p) {
+        if (!p->is_object())
+          continue;
+        const std::string &pid = p.key();
+        const json *me = in_cast(p->value("entry", json()));
+        const std::string who = me ? text_at(*me, "name") : pid;
+        const bool person = me && me->value("kind", std::string("character")) == "character";
+        const json end = p->value("end", json());
+        std::vector<std::pair<std::string, std::string>> things; // (what, the path of the field)
+        if (const auto h = p->find("holds"); h != p->end() && !h->is_null()) {
+          if (!person || kind_of(*h) != "prop")
+            add(pid + "/holds", pid, "What " + who + " holds must be a thing placed in the scene, held by a person.",
+                "Name a placement of a prop (plc_…), or take holds away.");
+          else
+            things.emplace_back(h->get<std::string>(), pid + "/holds");
+        }
+        const json no_end = json::object();
+        const json &end_ = end.is_object() ? end : no_end;
+        if (const auto via = end_.find("via"); via != end_.end() && !via->is_null()) {
+          bool ok = via->is_array() && via->size() <= 8;
+          for (const json &v : ok ? *via : json::array())
+            ok = ok && is_point(v);
+          if (!ok)
+            add(pid + "/end/via", pid, "The points " + who + " walks through must be a list of up to 8 points, three numbers each.",
+                "Write [[1, 0, 2], [2, 0, 3]]; null when the walk is straight.");
+        }
+        if (const auto take = end_.find("take"); take != end_.end() && !take->is_null()) {
+          if (!person || kind_of(*take) != "prop")
+            add(pid + "/end/take", pid, "What " + who + " picks up must be a thing placed in the scene.", "Name a placement of a prop (plc_…), or take it away.");
+          else {
+            things.emplace_back(take->get<std::string>(), pid + "/end/take");
+            // It must be within reach of the path: within a metre of the start, a via point or the end.
+            const json &thing = placements[take->get<std::string>()];
+            const V3 there = point_of(thing.value("position", json::array({0, 0, 0})));
+            std::vector<V3> path = {point_of(p->value("position", json::array({0, 0, 0})))};
+            if (end_.value("via", json()).is_array())
+              for (const json &v : end_["via"])
+                if (is_point(v))
+                  path.push_back(point_of(v));
+            path.push_back(is_point(end_.value("position", json())) ? point_of(end_["position"]) : path.front());
+            double nearest = 1e30;
+            for (const V3 &at : path)
+              nearest = std::min(nearest, ground_length(minus(at, there)));
+            if (nearest > 1.0) {
+              char buf[32];
+              std::snprintf(buf, sizeof buf, "%.1f", nearest);
+              const json *te = in_cast(thing.value("entry", json()));
+              add(pid + "/end/take", pid, (te ? text_at(*te, "name") : take->get<std::string>()) + " is " + buf + " m from " + who + "'s path.",
+                  "Add a point on the way beside it (end.via), or move it within a metre of the path.");
+            }
+          }
+        }
+        if (const auto leave = end_.find("leave"); leave != end_.end() && !leave->is_null()) {
+          const bool put = *leave == "put";
+          const bool give = leave->is_object() && leave->size() == 1 && kind_of(leave->value("give", json())) == "character" &&
+                            leave->value("give", std::string()) != pid;
+          if (!put && !give)
+            add(pid + "/end/leave", pid, "What " + who + " does at the end with the thing must be \"put\" or {\"give\": a person placed in the scene}.",
+                "Write \"put\" to put it down, {\"give\": \"plc_…\"} to hand it to someone else; null to keep it.");
+          else if (things.empty())
+            add(pid + "/end/leave", pid, who + " has nothing in the hand to put down or hand over.", "Give them holds or end.take first.");
+        }
+        if (things.size() > 1)
+          add(things[1].second, pid, who + " already holds something: one thing at a time.", "Take holds away, or end.take: a person holds one thing at a time.");
+        for (const auto &[what, path] : things)
+          if (const auto [first, fresh] = holder.emplace(what, pid); !fresh && first->second != pid)
+            add(path, pid, "Two people hold or pick up the same thing.", "Let one of them have it, and hand it over with end.leave {give}.");
       }
     }
     std::vector<std::string> line_ids; // the scene's lines (Step 11): who says them is a person placed in the scene

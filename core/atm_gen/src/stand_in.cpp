@@ -741,7 +741,11 @@ json guess_stand_in(std::string_view kind, std::string_view name, std::string_vi
       {"bush", "tree", 1.2, 1.0, 1.2, false}, {"barrel", "cylinder", 0.6, 0.9, 0.6, false}, {"bin", "cylinder", 0.5, 0.9, 0.5, false},
       {"bottle", "cylinder", 0.08, 0.3, 0.08, false}, {"cup", "cylinder", 0.09, 0.1, 0.09, false}, {"mug", "cylinder", 0.09, 0.1, 0.09, false},
       {"vase", "cylinder", 0.2, 0.4, 0.2, false}, {"pillar", "cylinder", 0.6, 3.5, 0.6, false}, {"column", "cylinder", 0.6, 3.5, 0.6, false},
-      {"suitcase", "box", 0.5, 0.7, 0.25, false}, {"crate", "box", 0.6, 0.6, 0.6, false}, {"fridge", "box", 0.7, 1.8, 0.7, false},
+      {"suitcase", "box", 0.5, 0.7, 0.25, false}, {"briefcase", "box", 0.45, 0.33, 0.1, false}, {"backpack", "box", 0.32, 0.45, 0.18, false},
+      {"rucksack", "box", 0.32, 0.45, 0.18, false}, {"handbag", "box", 0.3, 0.22, 0.12, false}, {"bag", "box", 0.4, 0.3, 0.15, false},
+      {"book", "box", 0.16, 0.24, 0.04, false}, {"phone", "box", 0.08, 0.16, 0.02, false}, {"envelope", "box", 0.22, 0.11, 0.02, false},
+      {"letter", "box", 0.21, 0.3, 0.02, false}, {"glass", "cylinder", 0.08, 0.14, 0.08, false}, {"bowl", "cylinder", 0.18, 0.08, 0.18, false},
+      {"plate", "cylinder", 0.26, 0.03, 0.26, false}, {"bouquet", "cylinder", 0.2, 0.5, 0.2, false}, {"crate", "box", 0.6, 0.6, 0.6, false}, {"fridge", "box", 0.7, 1.8, 0.7, false},
       {"wardrobe", "box", 1.2, 2.0, 0.6, false}, {"shelf", "box", 1.0, 1.8, 0.35, false}, {"box", "box", 0, 0, 0, false}};
   // The first rule the name has, else the description's; a longer phrase of the description with the name's word in it goes over
   // it ("Lamp", "a street lamp": a lamp post).

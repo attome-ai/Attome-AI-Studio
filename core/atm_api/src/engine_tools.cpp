@@ -726,14 +726,19 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
          "position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"x, y, z in metres; y is up, the ground is y 0"},
          "turn":{"type":"number","description":"Degrees around the up axis; 0 faces +z (towards the default camera), 90 faces +x"},
          "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"],"description":"A person's pose: their stand-in figure takes it and the framing words of a shot say it (a real model is not posed, but the words still say it). Default standing"},
-         "end":{"type":["object","null"],"description":"Where it is when the scene's action ends (Step 10): position?, turn?, pose?; it walks there, turns, then takes the pose","properties":{"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},"pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]}}}},"required":["entry"]}]}}},
+         "end":{"type":["object","null"],"description":"Where it is when the scene's action ends: it walks there (through via), turns, puts down or hands over (leave), then takes the pose","properties":{"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},"pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]},
+           "via":{"type":["array","null"],"maxItems":8,"items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"description":"Points walked through in order, straight legs between them, as round a table"},
+           "take":{"type":["string","null"],"description":"A thing placed in the scene (plc_ ID or name) picked up on the way, within 1 m of the path"},
+           "leave":{"description":"What it does at the end with the thing it has: \"put\" (down, on the thing within 1 m or the ground), {\"give\": a person placed} (hands it over), null keeps it"}}},
+         "holds":{"type":["string","null"],"description":"A thing placed in the scene (plc_ ID or name) in the right hand from the start; one thing at a time"}},"required":["entry"]}]}}},
        "required":["project","name"]})",
      &Impl::scene_create},
     {"scene.update", "world", true,
      "Change a scene in one edit: name, set (null takes it away), place adds placements as in scene.create, move changes them "
-     "({placement: plc_ ID, position?, turn?, pose?, end?}), unplace takes them out (a plc_ ID, or a cast entry: all of its placements). "
+     "({placement: plc_ ID, position?, turn?, pose?, end?, holds?}), unplace takes them out (a plc_ ID, or a cast entry: all of its placements). "
      "end: where a person is when the scene's action ends (laid over the end it has; null: they do not move). The action is everyone "
-     "going from start to end together: a walk, a turn, then the pose. Each shot shows a part of it (shot.update span). Lines (what the "
+     "going from start to end together: a walk (through end.via), a turn, a put or a give (end.leave), then the pose; things move with "
+     "the hand that has them (holds, end.take). Each shot shows a part of it (shot.update span). Lines (what the "
      "people say, in order): add_line {who, text, tone?, language?, to?, after?} (who and to: a person placed, by plc_ ID or name; to "
      "defaults to the one the speaker faces), update_line {line, ...}, remove_line [IDs], move_line {line, index}; a shot says the "
      "ones it carries (shot.update lines). The answer lists added_lines.",
@@ -741,7 +746,11 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "name":{"type":"string"},"set":{"type":["string","null"]},
        "place":{"type":"array","description":"As in scene.create"},
        "move":{"type":"array","items":{"type":"object","properties":{"placement":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},
-         "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]},"end":{"type":["object","null"],"description":"Where it is when the scene's action ends (Step 10): position?, turn?, pose?; it walks there, turns, then takes the pose","properties":{"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},"pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]}}}},"required":["placement"]}},
+         "pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]},"end":{"type":["object","null"],"description":"Where it is when the scene's action ends: it walks there (through via), turns, puts down or hands over (leave), then takes the pose","properties":{"position":{"type":"array","items":{"type":"number"}},"turn":{"type":"number"},"pose":{"type":"string","enum":["standing","walking","sitting","arms_crossed","hand_raised","hand_to_face","looking_down"]},
+           "via":{"type":["array","null"],"maxItems":8,"items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"description":"Points walked through in order, straight legs between them, as round a table"},
+           "take":{"type":["string","null"],"description":"A thing placed in the scene (plc_ ID or name) picked up on the way, within 1 m of the path"},
+           "leave":{"description":"What it does at the end with the thing it has: \"put\" (down, on the thing within 1 m or the ground), {\"give\": a person placed} (hands it over), null keeps it"}}},
+         "holds":{"type":["string","null"],"description":"A thing placed in the scene (plc_ ID or name) in the right hand from the start; one thing at a time"}},"required":["placement"]}},
        "unplace":{"type":"array","items":{"type":"string"}},
        "add_line":{"type":"array","items":{"type":"object","properties":{"who":{"type":"string"},"text":{"type":"string"},"tone":{"type":"string"},"language":{"type":"string"},"to":{"type":"string"},"after":{"type":"string","description":"A line's ID: add after it; default at the end"}},"required":["who","text"]}},
        "update_line":{"type":"array","items":{"type":"object","properties":{"line":{"type":"string"},"who":{"type":"string"},"text":{"type":"string"},"tone":{"type":["string","null"]},"language":{"type":["string","null"]},"to":{"type":["string","null"]}},"required":["line"]}},

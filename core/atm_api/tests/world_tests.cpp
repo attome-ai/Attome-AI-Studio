@@ -696,17 +696,17 @@ TEST_CASE("world: people who move in a shot: the scene's action, a shot's part o
   using atm::gen::placement_at;
   // The action of one placement: a walk of 3.5 m to the bench, a turn to the camera, then sitting down.
   const json mio = {{"entry", "chr_mio"}, {"position", {-2, 0, 0}}, {"turn", 0}, {"end", {{"position", {1.5, 0, 0.4}}, {"turn", 0}, {"pose", "sitting"}}}};
-  CHECK(placement_at(mio, 0.0)["position"] == json::array({-2.0, 0.0, 0.0}));
-  CHECK(placement_at(mio, 0.0)["pose"] == "standing");
-  const json walking = placement_at(mio, 0.3);
+  CHECK(placement_at(json::object(), mio, 0.0)["position"] == json::array({-2.0, 0.0, 0.0}));
+  CHECK(placement_at(json::object(), mio, 0.0)["pose"] == "standing");
+  const json walking = placement_at(json::object(), mio, 0.3);
   CHECK(walking["pose"] == "walking");
   CHECK(walking["position"][0].get<double>() > -2.0);
   CHECK(walking["position"][0].get<double>() < 1.5);
   CHECK(std::abs(walking["turn"].get<double>() - 83.5) < 0.5); // facing the way she walks
-  CHECK(placement_at(mio, 0.7)["pose"] == "standing");          // the walk done, turning
-  CHECK(placement_at(mio, 1.0)["pose"] == "sitting");
-  CHECK(placement_at(mio, 1.0)["position"] == json::array({1.5, 0.0, 0.4}));
-  CHECK(placement_at(json{{"position", {1, 0, 2}}, {"turn", 30}}, 0.5)["position"] == json::array({1.0, 0.0, 2.0})); // no end: still
+  CHECK(placement_at(json::object(), mio, 0.7)["pose"] == "standing");          // the walk done, turning
+  CHECK(placement_at(json::object(), mio, 1.0)["pose"] == "sitting");
+  CHECK(placement_at(json::object(), mio, 1.0)["position"] == json::array({1.5, 0.0, 0.4}));
+  CHECK(placement_at(json::object(), json{{"position", {1, 0, 2}}, {"turn", 30}}, 0.5)["position"] == json::array({1.0, 0.0, 2.0})); // no end: still
 
   // The words, from a scene with the bench and a second person who walks to nowhere in particular.
   const json cast = {{"chr_mio", {{"name", "Mio"}, {"kind", "character"}}},
@@ -1168,6 +1168,223 @@ TEST_CASE("world: a camera that follows someone: its path, the words, the warnin
   CHECK_FALSE(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}}).contains("follow"));
   ok(e, "project.undo", {{"project", project}});
   CHECK(ok(e, "shot.get", {{"project", project}, {"shot", "Side"}}).contains("follow"));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("world: paths through points and things in hand: where they are, the words, the checks (Step 13)", "[world][gpu][gen]") {
+  using atm::gen::action_warnings;
+  using atm::gen::action_words;
+  using atm::gen::placement_at;
+  using atm::gen::thing_at;
+  const json cast = {{"chr_mara", {{"name", "Mara"}, {"kind", "character"}}},
+                     {"chr_tomas", {{"name", "Tomas"}, {"kind", "character"}}},
+                     {"chr_table", {{"name", "Table"}, {"kind", "prop"}, {"stand_in", {{"shape", "box"}, {"size_m", {1.2, 0.75, 0.8}}}}}},
+                     {"chr_cup", {{"name", "Cup"}, {"kind", "prop"}, {"stand_in", {{"shape", "box"}, {"size_m", {0.08, 0.1, 0.08}}}}}},
+                     {"chr_bench", {{"name", "Bench"}, {"kind", "prop"}, {"stand_in", {{"shape", "box"}, {"size_m", {1.5, 0.45, 0.5}}}}}},
+                     {"chr_bag", {{"name", "Bag"}, {"kind", "prop"}}},
+                     {"chr_door", {{"name", "Door"}, {"kind", "prop"}}}};
+  const json camera = {{"camera", {{"position", {0, 1.6, -8}}, {"target", {0, 1.2, 0}}, {"lens_mm", 35}}}};
+
+  // A path round the table to the door: the legs, facing the way each goes.
+  json scene = {{"name", "Room"},
+                {"placements", {{"plc_table", {{"entry", "chr_table"}, {"position", {0, 0, 0}}}},
+                                {"plc_door", {{"entry", "chr_door"}, {"position", {0, 0, 4}}}},
+                                {"plc_mara", {{"entry", "chr_mara"}, {"position", {0, 0, -3}},
+                                              {"end", {{"position", {0, 0, 3.5}}, {"via", {{1.5, 0, -1.5}, {1.5, 0, 1.5}}}}}}}}}};
+  const json &mara = scene["placements"]["plc_mara"];
+  const json middle = placement_at(scene, mara, 0.5); // on the second leg, along +z
+  CHECK(middle["position"][0] == 1.5);
+  CHECK(middle["turn"] == 0.0);
+  CHECK(middle["pose"] == "walking");
+  CHECK(placement_at(scene, mara, 0.1)["turn"] == 45.0); // the first leg goes +x and +z
+  CHECK(placement_at(scene, mara, 1.0)["position"] == json::array({0.0, 0.0, 3.5}));
+  CHECK(action_words(scene, camera, cast, 7.0) == "Mara walks round the table to the door.");
+  // Without the door, the legs are said by the camera.
+  const json open = {{"name", "Room"},
+                     {"placements", {{"plc_mara", {{"entry", "chr_mara"}, {"position", {0, 0, 0}}, {"end", {{"position", {-3, 0, 3}}, {"via", {{0, 0, 3}}}}}}}}}};
+  CHECK(action_words(open, camera, cast, 5.0) == "Mara walks away from the camera, then across the frame from left to right.");
+  json straight_on = open; // two legs the same way as the camera sees them are said once
+  straight_on["placements"]["plc_mara"]["end"] = {{"position", {0.5, 0, 6}}, {"via", {{1, 0, 3}}}};
+  CHECK(action_words(straight_on, camera, cast, 5.0) == "Mara walks away from the camera.");
+  // Past a thing: a point on the way near it.
+  json past = scene;
+  past["placements"]["plc_bench"] = {{"entry", "chr_bench"}, {"position", {2.5, 0, -1.5}}};
+  past["placements"]["plc_mara"]["end"]["via"] = json::array({{1.5, 0, -1.5}});
+  past["placements"]["plc_mara"]["end"]["position"] = {3, 0, 3};
+  past["placements"].erase("plc_door");
+  CHECK(action_words(past, camera, cast, 6.0).find("Mara walks past the bench") == 0);
+  // The walk takes the whole path's length.
+  CHECK(atm::gen::walk_seconds(scene, camera) > 6.0);
+
+  // Picking up the cup from the table, putting it down on the bench.
+  json hands = {{"name", "Room"},
+                {"placements", {{"plc_table", {{"entry", "chr_table"}, {"position", {0, 0, 0}}}},
+                                {"plc_cup", {{"entry", "chr_cup"}, {"position", {0.3, 0.75, 0}}}},
+                                {"plc_bench", {{"entry", "chr_bench"}, {"position", {3, 0, 2.5}}}},
+                                {"plc_mara", {{"entry", "chr_mara"}, {"position", {0, 0, -3}},
+                                              {"end", {{"position", {2.5, 0, 2.5}}, {"via", {{1.2, 0, -1.5}, {1.2, 0, 0}, {1.2, 0, 1.5}}},
+                                                       {"take", "plc_cup"}, {"leave", "put"}}}}}}}};
+  CHECK(action_words(hands, camera, cast, 7.5) == "Mara walks to the table, picks up the cup, walks to the bench and puts the cup down on it.");
+  CHECK(action_warnings(hands, camera, cast, 7.5).empty());
+  CHECK(thing_at(hands, cast, "plc_cup", 0.0)["position"] == json::array({0.3, 0.75, 0.0}));
+  CHECK_FALSE(thing_at(hands, cast, "plc_cup", 0.0).contains("held_by"));
+  const json carried = thing_at(hands, cast, "plc_cup", 0.7);
+  CHECK(carried["held_by"] == "plc_mara");
+  CHECK(std::abs(carried["position"][1].get<double>() - (1.7 * 0.42 - 0.05)) < 0.01); // at the hand, held at its middle
+  CHECK(atm::gen::held_by(hands, cast, "plc_mara", 0.7) == "plc_cup");
+  CHECK(atm::gen::held_by(hands, cast, "plc_mara", 0.1).empty());
+  const json put = thing_at(hands, cast, "plc_cup", 1.0);
+  CHECK(put["put_on"] == "plc_bench");
+  CHECK(std::abs(put["position"][1].get<double>() - 0.45) < 0.01); // on top of the bench
+  CHECK(std::abs(put["position"][0].get<double>() - 3.0) <= 0.26);
+  CHECK(atm::gen::where_at(hands, cast, "plc_cup", 1.0)["position"] == put["position"]);
+  // Split in two: the second shot starts with the cup in the hand and goes on to the bench.
+  json second = camera;
+  second["span"] = {0.6, 1.0};
+  CHECK(action_words(hands, second, cast, 4.0) == "Mara walks to the bench and puts the cup down on it.");
+  // Rushed: picking up and putting down in too short a shot.
+  const auto rushed = action_warnings(hands, camera, cast, 2.0);
+  CHECK(std::count_if(rushed.begin(), rushed.end(), [](const std::string &w) { return w.find("picks up the cup") != std::string::npos; }) == 1);
+  CHECK(std::count_if(rushed.begin(), rushed.end(), [](const std::string &w) { return w.find("puts the cup down") != std::string::npos; }) == 1);
+  // Put down with nothing under it: on the ground in front.
+  json ground = hands;
+  ground["placements"].erase("plc_bench");
+  CHECK(thing_at(ground, cast, "plc_cup", 1.0)["put_on"].is_null());
+  CHECK(thing_at(ground, cast, "plc_cup", 1.0)["position"][1] == 0.0);
+
+  // Handing the bag to Tomas.
+  json give = {{"name", "Hall"},
+               {"placements", {{"plc_bag", {{"entry", "chr_bag"}, {"position", {5, 0, 5}}}},
+                               {"plc_tomas", {{"entry", "chr_tomas"}, {"position", {3, 0, 0}}, {"turn", -90}}},
+                               {"plc_mara", {{"entry", "chr_mara"}, {"position", {0, 0, 0}}, {"turn", 90}, {"holds", "plc_bag"},
+                                             {"end", {{"position", {2, 0, 0}}, {"leave", {{"give", "plc_tomas"}}}}}}}}}};
+  const json front = {{"camera", {{"position", {1, 1.6, 6}}, {"target", {1, 1.2, 0}}, {"lens_mm", 35}}}};
+  CHECK(action_words(give, front, cast, 3.0) == "Mara walks across the frame from left to right and hands the bag to Tomas.");
+  CHECK(thing_at(give, cast, "plc_bag", 0.0)["held_by"] == "plc_mara");
+  CHECK(thing_at(give, cast, "plc_bag", 1.0)["held_by"] == "plc_tomas");
+  CHECK(action_warnings(give, front, cast, 3.0).empty());
+  give["placements"]["plc_tomas"]["position"] = {5, 0, 0};
+  const auto apart = action_warnings(give, front, cast, 3.0);
+  REQUIRE(apart.size() == 1);
+  CHECK(apart[0].find("Mara and Tomas are 3.0 m apart") == 0);
+  // A small thing is not a place to walk to; a bag is guessed as a bag's size.
+  json small = give;
+  small["placements"]["plc_cup"] = {{"entry", "chr_cup"}, {"position", {2.3, 0, 0.3}}};
+  CHECK(action_words(small, front, cast, 3.0).find("to the cup") == std::string::npos);
+  CHECK(atm::gen::guess_stand_in("prop", "Bag", "a brown leather bag")["size_m"] == json::array({0.4, 0.3, 0.15}));
+
+  // The checks.
+  const auto problems_of = [&](json placements) {
+    std::vector<atm::gen::Problem> problems;
+    atm::gen::check_world(json{{"scn_1", {{"name", "Room"}, {"placements", std::move(placements)}}}}, cast, problems);
+    return problems;
+  };
+  CHECK(problems_of(hands["placements"]).empty());
+  CHECK(problems_of(give["placements"]).empty());
+  json bad = hands["placements"];
+  bad["plc_mara"]["end"]["via"] = json::array({{1, 0}});
+  CHECK(problems_of(bad).at(0).path == "plc_mara/end/via");
+  bad = hands["placements"];
+  bad["plc_mara"]["end"]["take"] = "plc_table";
+  bad["plc_mara"]["end"].erase("via");
+  CHECK(problems_of(bad).at(0).path == "plc_mara/end/take"); // the table is 3 m from her straight path
+  bad = hands["placements"];
+  bad["plc_mara"]["end"]["take"] = "plc_mara";
+  CHECK(problems_of(bad).at(0).path == "plc_mara/end/take"); // not a thing
+  bad = hands["placements"];
+  bad["plc_mara"]["holds"] = "plc_bench";
+  CHECK(problems_of(bad).at(0).message.find("one thing at a time") != std::string::npos);
+  bad = hands["placements"];
+  bad["plc_mara"]["end"]["leave"] = {{"give", "plc_mara"}};
+  CHECK(problems_of(bad).at(0).path == "plc_mara/end/leave");
+  bad = hands["placements"];
+  bad["plc_mara"]["end"].erase("take");
+  CHECK(problems_of(bad).at(0).message.find("nothing in the hand") != std::string::npos);
+  bad = give["placements"];
+  bad["plc_tomas"]["holds"] = "plc_bag";
+  CHECK(problems_of(bad).at(0).message.find("Two people") != std::string::npos);
+
+  // The Tools.
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-hands");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mara"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Tomas"}, {"description", "a man in a grey coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Bag"}, {"kind", "prop"}, {"description", "a brown leather bag"}});
+  json made = ok(e, "scene.create", {{"project", project}, {"name", "Hall"},
+                                     {"place", json::array({{{"entry", "Mara"}, {"position", {0, 0, 0}}, {"turn", 90}},
+                                                            {{"entry", "Tomas"}, {"position", {3, 0, 0}}, {"turn", -90}},
+                                                            {{"entry", "Bag"}, {"position", {5, 0, 5}}}})}});
+  std::map<std::string, std::string> id;
+  for (const json &p : made["placements"])
+    id[p["name"]] = p["id"];
+  // In one call: she holds the bag and hands it to Tomas, all three placed in that call.
+  const json one = ok(e, "scene.create", {{"project", project}, {"name", "Hall 2"},
+                                          {"place", json::array({{{"entry", "Mara"}, {"position", {0, 0, 0}}, {"turn", 90}, {"holds", "Bag"},
+                                                                  {"end", {{"position", {2, 0, 0}}, {"leave", {{"give", "Tomas"}}}}}},
+                                                                 {{"entry", "Tomas"}, {"position", {3, 0, 0}}, {"turn", -90}},
+                                                                 {{"entry", "Bag"}, {"position", {5, 0, 5}}}})}});
+  std::map<std::string, std::string> id2;
+  for (const json &p : one["placements"])
+    id2[p["name"]] = p["id"];
+  for (const json &p : one["placements"])
+    if (p["name"] == "Mara") {
+      CHECK(p["holds"] == id2["Bag"]);
+      CHECK(p["end"]["leave"] == json{{"give", id2["Tomas"]}});
+    }
+  // holds and the end's via, take and leave by name; the answer lists them by ID.
+  json moved = ok(e, "scene.update", {{"project", project}, {"scene", "Hall"},
+                                      {"move", json::array({{{"placement", id["Mara"]}, {"holds", "Bag"},
+                                                             {"end", {{"position", {2, 0, 0}}, {"via", {{1, 0, 0.5}}}, {"leave", {{"give", "Tomas"}}}}}}})}});
+  for (const json &p : moved["placements"])
+    if (p["id"] == id["Mara"]) {
+      CHECK(p["holds"] == id["Bag"]);
+      CHECK(p["end"]["via"] == json::array({{1, 0, 0.5}}));
+      CHECK(p["end"]["leave"] == json{{"give", id["Tomas"]}});
+    }
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Hall"}, {"move", json::array({{{"placement", id["Mara"]}, {"holds", "Tomas"}}})}}).rule == "E_PARAM");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Hall"}, {"move", json::array({{{"placement", id["Mara"]}, {"end", {{"via", {{1, 2}}}}}}})}}).rule == "E_PARAM");
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Hall"}, {"move", json::array({{{"placement", id["Mara"]}, {"end", {{"leave", "throw"}}}}})}}).rule == "E_PARAM");
+  // A take too far from the path is refused by the check.
+  CHECK(err(e, "scene.update", {{"project", project}, {"scene", "Hall"}, {"move", json::array({{{"placement", id["Tomas"]}, {"end", {{"take", "Bag"}}}}})}}).rule == "G_WORLD");
+  // The guides: she holds the bag at the start, he at the end; said first, like a pose.
+  ok(e, "shot.create", {{"project", project}, {"scene", "Hall"}, {"name", "Front"}, {"prompt", "A hall."}, {"camera", front["camera"]}});
+  auto start = e.call("shot.render", {{"project", project}, {"shot", "Front"}});
+  if (start || start.error().code != atm::ErrorCode::WorkerUnavailable) {
+    REQUIRE(start);
+    CHECK((*start)["poses"].get<std::string>().find("Mara holds the bag in the right hand.") != std::string::npos);
+    const json end = ok(e, "shot.render", {{"project", project}, {"shot", "Front"}, {"at", "end"}});
+    CHECK(end["poses"].get<std::string>().find("Tomas holds the bag in the right hand.") != std::string::npos);
+  } else
+    WARN("no GPU raster here: " << start.error().message);
+  // shot.generate: the hands in the words.
+  const json generated = ok(e, "shot.generate", {{"project", project}, {"shot", "Front"}, {"run", false}, {"model", "attome-mock"}});
+  const std::string words = ok(e, "project.get", {{"project", project}, {"id", generated["clip"]}})["object"]["media_ref"]["inputs"]["prompt"];
+  CHECK(words.find("hands the bag to Tomas.") != std::string::npos);
+  // Unplacing the bag takes it out of her hand and her give; Undo brings both back.
+  ok(e, "scene.update", {{"project", project}, {"scene", "Hall"}, {"unplace", json::array({id["Bag"]})}});
+  json after = ok(e, "scene.get", {{"project", project}, {"scene", "Hall"}});
+  for (const json &p : after["placements"])
+    if (p["id"] == id["Mara"]) {
+      CHECK_FALSE(p.contains("holds"));
+      CHECK_FALSE(p["end"].contains("leave"));
+      CHECK(p["end"].contains("via"));
+    }
+  ok(e, "project.undo", {{"project", project}});
+  after = ok(e, "scene.get", {{"project", project}, {"scene", "Hall"}});
+  for (const json &p : after["placements"])
+    if (p["id"] == id["Mara"])
+      CHECK(p["holds"] == id["Bag"]);
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

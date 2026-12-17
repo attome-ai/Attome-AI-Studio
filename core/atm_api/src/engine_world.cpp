@@ -67,10 +67,29 @@ json listed_shot(const std::string &id, const json &shot, const json &scene, con
   return out;
 }
 
-// Where a placement ends (Step 10), laid over the end it has (or over its start): {position?, turn?, pose?}.
-Result<json> placement_end(json base, const json &given) {
+// A thing placed in the scene (a prop), by its plc_ ID or the name of its cast entry.
+Result<std::string> thing_in(const json &scene, const json &cast, const json &given, const char *param) {
+  const json &placements = object_at(scene, "placements");
+  const auto thing = [&](const json &p) { return object_at(cast, p.value("entry", std::string()).c_str()).value("kind", std::string()) == "prop"; };
+  if (given.is_string()) {
+    const std::string what = given.get<std::string>();
+    if (placements.contains(what) && thing(placements[what]))
+      return what;
+    if (const std::string chr = gen::cast_id(cast, what); !chr.empty())
+      for (auto p = placements.begin(); p != placements.end(); ++p)
+        if (p->value("entry", std::string()) == chr && thing(*p))
+          return p.key();
+  }
+  return bad_param(param, "must be a thing placed in the scene: a plc_ ID from scene.get, or the name of a prop of the cast placed in it");
+}
+
+Result<std::string> person_in(const json &scene, const json &cast, const json &given, const char *param);
+
+// Where a placement ends (Steps 10 and 13), laid over the end it has (or over its start): {position?, turn?, pose?, via?, take?,
+// leave?}; null takes via, take or leave away.
+Result<json> placement_end(json base, const json &given, const json &scene, const json &cast) {
   if (!given.is_object())
-    return bad_param("end", "must be {position?, turn?, pose?}, or null when it does not move");
+    return bad_param("end", "must be {position?, turn?, pose?, via?, take?, leave?}, or null when it does not move");
   if (given.contains("position")) {
     if (!is_point(given["position"]))
       return bad_param("position", "must be three numbers, x, y and z in metres");
@@ -85,6 +104,39 @@ Result<json> placement_end(json base, const json &given) {
     if (!given["pose"].is_string() || !gen::known_pose(given["pose"].get<std::string>()))
       return bad_param("pose", "must be standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down");
     base["pose"] = given["pose"];
+  }
+  if (given.contains("via")) { // the points walked through (Step 13)
+    const json &via = given["via"];
+    if (via.is_null() || (via.is_array() && via.empty()))
+      base.erase("via");
+    else {
+      bool ok = via.is_array() && via.size() <= 8;
+      for (const json &v : ok ? via : json::array())
+        ok = ok && is_point(v);
+      if (!ok)
+        return bad_param("via", "must be a list of up to 8 points [x, y, z] in metres, walked through in order; null for a straight walk");
+      base["via"] = via;
+    }
+  }
+  if (given.contains("take")) {
+    if (given["take"].is_null())
+      base.erase("take");
+    else {
+      ATM_TRY(std::string thing, thing_in(scene, cast, given["take"], "take"));
+      base["take"] = thing;
+    }
+  }
+  if (given.contains("leave")) {
+    const json &leave = given["leave"];
+    if (leave.is_null() || leave == "keep")
+      base.erase("leave");
+    else if (leave == "put")
+      base["leave"] = "put";
+    else if (leave.is_object() && leave.contains("give")) {
+      ATM_TRY(std::string to, person_in(scene, cast, leave["give"], "give"));
+      base["leave"] = {{"give", to}};
+    } else
+      return bad_param("leave", "must be \"put\" (puts it down), {\"give\": a person placed in the scene} (hands it over), or null (keeps it)");
   }
   return base;
 }
@@ -117,6 +169,8 @@ json listed_scene(const std::string &id, const json &scene, const json &cast) {
                           {"pose", p->value("pose", std::string("standing"))}});
     if (p->value("end", json()).is_object())
       placements.back()["end"] = (*p)["end"];
+    if (p->value("holds", json()).is_string())
+      placements.back()["holds"] = (*p)["holds"];
   }
   json shots = json::array();
   const json &all = object_at(scene, "shots");
@@ -235,8 +289,34 @@ tl::unexpected<Error> bad_pose() {
   return bad_param("pose", "must be standing, walking, sitting, arms_crossed, hand_raised, hand_to_face or looking_down");
 }
 
+// The scene with the placements a call adds, under their placeholders ("$new:p0", ...), so that what one of them holds, takes or gives
+// (Step 13) may name another placed in the same call; the patch turns the placeholders into the new IDs.
+json scene_with_new(json scene, const json &cast, const json &place) {
+  if (!scene.value("placements", json()).is_object())
+    scene["placements"] = json::object();
+  for (size_t i = 0; i < place.size(); ++i) {
+    const json &e = place[i].is_object() ? place[i].value("entry", json()) : place[i];
+    if (e.is_string())
+      if (const std::string id = gen::cast_id(cast, e.get<std::string>()); !id.empty())
+        scene["placements"]["$new:p" + std::to_string(i)] = {{"entry", id}, {"position", place[i].is_object() ? place[i].value("position", json::array({0, 0, 0})) : json::array({0, 0, 0})}};
+  }
+  return scene;
+}
+
+// The ops that add placements: each without what it holds and its end first, then those (they may name a placement added before them in
+// the same call, which must have its ID by then).
+void add_placement_ops(json &ops, const std::string &parent, size_t i, json p, std::vector<json> &after) {
+  const std::string ph = "$new:p" + std::to_string(i);
+  for (const char *key : {"holds", "end"})
+    if (p.contains(key)) {
+      after.push_back({{"op", "add"}, {"path", ph + "/" + key}, {"value", p[key]}});
+      p.erase(key);
+    }
+  ops.push_back({{"op", "add"}, {"path", parent + "/placements/" + ph}, {"value", std::move(p)}});
+}
+
 // One placement to add: {entry, position?, turn?, pose?}. `slot` places one without a position: in a row along x, 1 m apart.
-Result<json> placement_of(const json &cast, const json &given, double slot) {
+Result<json> placement_of(const json &cast, const json &given, double slot, const json &scene) {
   const json &e = given.is_object() ? given.value("entry", json()) : given;
   if (!e.is_string())
     return bad_param("place", "items must be {entry, position?, turn?}, entry the name or ID of a cast entry");
@@ -262,8 +342,12 @@ Result<json> placement_of(const json &cast, const json &given, double slot) {
         p["pose"] = given["pose"];
     }
     if (given.contains("end") && !given["end"].is_null()) {
-      ATM_TRY(json end, placement_end(json::object(), given["end"]));
+      ATM_TRY(json end, placement_end(json::object(), given["end"], scene, cast));
       p["end"] = std::move(end);
+    }
+    if (given.contains("holds") && !given["holds"].is_null()) { // a thing in the hand from the start (Step 13)
+      ATM_TRY(std::string thing, thing_in(scene, cast, given["holds"], "holds"));
+      p["holds"] = thing;
     }
   }
   return p;
@@ -359,10 +443,13 @@ Result<json> Engine::Impl::scene_create(const json &params) {
     if (!params["place"].is_array())
       return bad_param("place", "must be a list of {entry, position?, turn?}");
     const json &place = params["place"];
+    std::vector<json> after;
     for (size_t i = 0; i < place.size(); ++i) {
-      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0));
-      ops.push_back({{"op", "add"}, {"path", "$new:s/placements/$new:p" + std::to_string(i)}, {"value", std::move(p)}});
+      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0, scene_with_new(json::object(), cast, place)));
+      add_placement_ops(ops, "$new:s", i, std::move(p), after);
     }
+    for (json &op : after)
+      ops.push_back(std::move(op));
   }
   ATM_TRY(json applied, project_patch({{"project", to_utf8(pr->dir)}, {"patch", {{"ops", std::move(ops)}, {"label", "Add the scene " + *name}}}}));
   const std::string id = applied["id_map"].value("$new:s", std::string());
@@ -427,7 +514,7 @@ Result<json> Engine::Impl::scene_update(const json &params) {
   }
   if (params.contains("move")) {
     if (!params["move"].is_array())
-      return bad_param("move", "must be a list of {placement, position?, turn?, pose?, end?}");
+      return bad_param("move", "must be a list of {placement, position?, turn?, pose?, end?, holds?}");
     for (const json &m : params["move"]) {
       const std::string pid = m.is_object() ? m.value("placement", std::string()) : std::string();
       if (!placements.contains(pid))
@@ -453,8 +540,17 @@ Result<json> Engine::Impl::scene_update(const json &params) {
           if (p.contains("end"))
             ops.push_back({{"op", "remove"}, {"path", pid + "/end"}});
         } else {
-          ATM_TRY(json end, placement_end(p.value("end", json()).is_object() ? p["end"] : json::object(), m["end"]));
+          ATM_TRY(json end, placement_end(p.value("end", json()).is_object() ? p["end"] : json::object(), m["end"], scene, cast));
           ops.push_back(set_field(pid, p, "end", std::move(end)));
+        }
+      }
+      if (m.contains("holds")) { // a thing in the hand from the start (Step 13); null: nothing
+        if (m["holds"].is_null()) {
+          if (p.contains("holds"))
+            ops.push_back({{"op", "remove"}, {"path", pid + "/holds"}});
+        } else {
+          ATM_TRY(std::string thing, thing_in(scene, cast, m["holds"], "holds"));
+          ops.push_back(set_field(pid, p, "holds", thing));
         }
       }
     }
@@ -463,10 +559,13 @@ Result<json> Engine::Impl::scene_update(const json &params) {
     if (!params["place"].is_array())
       return bad_param("place", "must be a list of {entry, position?, turn?}");
     const json &place = params["place"];
+    std::vector<json> after;
     for (size_t i = 0; i < place.size(); ++i) {
-      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0));
-      ops.push_back({{"op", "add"}, {"path", id + "/placements/$new:p" + std::to_string(i)}, {"value", std::move(p)}});
+      ATM_TRY(json p, placement_of(cast, place[i], double(i) - double(place.size() - 1) / 2.0, scene_with_new(scene, cast, place)));
+      add_placement_ops(ops, id, i, std::move(p), after);
     }
+    for (json &op : after)
+      ops.push_back(std::move(op));
   }
   // The scene's lines (Step 11): added, changed, taken away and moved, kept as one list; the shots lose the lines that go.
   json lines = scene.value("lines", json()).is_array() ? scene["lines"] : json::array();
@@ -562,6 +661,25 @@ Result<json> Engine::Impl::scene_update(const json &params) {
       json now = f;
       now["who"] = kept;
       ops.push_back(kept.empty() ? json{{"op", "remove"}, {"path", h.key() + "/follow"}} : set_field(h.key(), *h, "follow", now));
+    }
+  if (!unplaced.empty()) // a thing or a person taken out of the scene goes out of every hand (Step 13)
+    for (auto p = placements.begin(); p != placements.end(); ++p) {
+      if (std::find(unplaced.begin(), unplaced.end(), p.key()) != unplaced.end())
+        continue;
+      const auto gone_ = [&](const json &v) { return v.is_string() && std::find(unplaced.begin(), unplaced.end(), v.get<std::string>()) != unplaced.end(); };
+      const bool holds_gone = gone_(p->value("holds", json()));
+      if (holds_gone)
+        ops.push_back({{"op", "remove"}, {"path", p.key() + "/holds"}});
+      const json end = p->value("end", json());
+      if (!end.is_object())
+        continue;
+      const bool take_gone = gone_(end.value("take", json()));
+      if (take_gone)
+        ops.push_back({{"op", "remove"}, {"path", p.key() + "/end/take"}});
+      const bool has_thing = (p->value("holds", json()).is_string() && !holds_gone) || (end.value("take", json()).is_string() && !take_gone);
+      const json leave = end.value("leave", json());
+      if (!leave.is_null() && (!has_thing || (leave.is_object() && gone_(leave.value("give", json())))))
+        ops.push_back({{"op", "remove"}, {"path", p.key() + "/end/leave"}});
     }
   if (ops.empty())
     return world_error("Nothing to change.", "Give name, set, place, move, unplace, add_line, update_line, remove_line or move_line.");

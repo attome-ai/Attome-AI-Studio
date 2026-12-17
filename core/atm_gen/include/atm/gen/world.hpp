@@ -76,8 +76,21 @@ std::string camera_move_words(const json &shot, double seconds);
 // there on the ground (facing the way they walk, in the walking pose), then turns, then takes the end's pose; each part takes a
 // share of the time (the walk its length at 1.2 m/s, a turn 0.6, a pose 1.0). An end with no turn faces the way the walk went.
 // A shot shows the part `shot_span` of it.
-// Where a placement is at `t`: {"position", "turn", "pose"}.
-json placement_at(const json &placement, double t);
+// Paths and things (Step 13): an end may have `via` (up to 8 ground points walked through in order, straight legs between them),
+// `take` (a thing placed in the scene, picked up on the way: the walk stops 0.8 s at the point of the path nearest to it) and
+// `leave` ("put": puts down what it has, on the thing within 1 m of the end, else on the ground in front; {"give": person}: hands it
+// to them). A person's `holds` is a thing in the hand from the start; one thing at a time. The parts: walk (with the stop), turn,
+// hand (put or give, 1 s), pose.
+// Where a person (or a placement read as one) is at `t`: {"position", "turn", "pose"}.
+json placement_at(const json &scene, const json &placement, double t);
+// Where a thing is at `t`: {"position", "turn", "held_by"?: the person whose right hand has it, "put_on"?: what it was put down on
+// (null: the ground)}; its own position while nobody has taken it.
+json thing_at(const json &scene, const json &cast, const std::string &placement, double t);
+// Either of the two by the placement's kind (a person by placement_at, anything else by thing_at, with its own pose); null when
+// it is not placed.
+json where_at(const json &scene, const json &cast, const std::string &placement, double t);
+// The thing a person has in the hand at `t`, by its placement ID; empty when none.
+std::string held_by(const json &scene, const json &cast, const std::string &person, double t);
 bool placement_moves(const json &placement);
 // The shot's span, [0, 1] when it has none; and the action time at `t` of the shot (0 its start, 1 its end).
 std::array<double, 2> shot_span(const json &shot);
@@ -88,9 +101,12 @@ bool shot_moves(const json &scene, const json &shot);
 // The action during the shot, in words for a prompt, one sentence a person: "Mara walks to the bench and sits down on it."
 // Walks slowly / walks / hurries / runs from the speed (under 0.8, 1.8, 3 m/s) over `seconds`; to a placed thing when the walk
 // ends within 1 m of it, else by the shot's start camera (towards the camera, away from it, across the frame from left to right);
-// a turn over 45 degrees (turns left / right / round); the pose change (sits down, stands up, crosses the arms, ...).
+// a turn over 45 degrees (turns left / right / round); the pose change (sits down, stands up, crosses the arms, ...). A path is said
+// by what it passes ("walks round the table", "walks past the lamp"), else leg by leg ("towards the camera, then to the left"); the
+// hands in their order ("picks up the cup from the table", "puts the cup down on the bench", "hands the bag to Tomas").
 std::string action_words(const json &scene, const json &shot, const json &cast, double seconds);
-// What will look rushed in the shot, in words for the user: a walk over 3 m/s, a pose change in under a second.
+// What will look rushed in the shot, in words for the user: a walk over 3 m/s, a pose change in under a second, a pick up in
+// under 0.75 s or a put or a give in under 0.8 s (Step 13); and a give between two more than 1.2 m apart then.
 std::vector<std::string> action_warnings(const json &scene, const json &shot, const json &cast, double seconds);
 // The spans that split the action over the shots of a scene in order: equal parts, {shot ID: [from, to]}.
 json split_action(const json &scene);

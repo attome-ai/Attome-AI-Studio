@@ -719,9 +719,13 @@ private:
   void world_delete();                                         // Delete: the placement in a scene, else the cast entry
   void world_scene_update(json params, const char *what);      // scene.update on the open scene
   void draw_placement_form();
+  void draw_placement_path(const json &placement);
+  void draw_placement_hands(const json &scene, const json &placement, bool moves);
   void draw_scene_form();
   float place_edit_[4] = {};       // the position and turn fields while they are typed in or dragged
   bool place_form_active_ = false;
+  std::vector<std::array<float, 3>> via_edit_; // the points on the way (Step 13) while they are typed in or dragged
+  bool via_active_ = false;
   char scene_name_buf_[128] = {};
   bool scene_name_active_ = false;
   ImVec2 viewport_at_{}, viewport_size_{}; // where the viewport was drawn last

@@ -3,6 +3,7 @@
 // is laid out as the editor's Camera view lays it out (gpu::stand, gpu::shot_camera, gen::lens_fov_y), so what is seen
 // there is what is drawn here.
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -91,6 +92,30 @@ const char *third_words(double middle_x) { return middle_x < 0.36 ? "on the left
 } // namespace
 
   // shot.render {project, shot, scene?, sequence?, width?, height?}
+namespace {
+
+// "the cup" for a placed thing of a plain name; a name of its own ("Grandpa's Chair") as it is written.
+std::string the_thing(const json &scene, const json &cast, const std::string &placement) {
+  const std::string name =
+      object_at(cast, object_at(object_at(scene, "placements"), placement.c_str()).value("entry", std::string()).c_str()).value("name", placement);
+  if (name.empty())
+    return name;
+  const bool plain = std::none_of(name.begin() + 1, name.end(), [](char c) { return std::isupper(static_cast<unsigned char>(c)) || c == '\''; });
+  if (!plain)
+    return name;
+  std::string s = name;
+  s[0] = char(std::tolower(static_cast<unsigned char>(s[0])));
+  return "the " + s;
+}
+
+std::string capitalised(std::string s) {
+  if (!s.empty())
+    s[0] = char(std::toupper(static_cast<unsigned char>(s[0])));
+  return s;
+}
+
+} // namespace
+
 Result<json> Engine::Impl::shot_render(const json &params) {
   ATM_PROFILE_SCOPE("api.shot_render");
   ATM_TRY(Project *pr, project(params));
@@ -170,7 +195,7 @@ Result<json> Engine::Impl::shot_render(const json &params) {
     ATM_CHECK(item_of("set", scene["set"].get<std::string>(), false, "standing"));
   for (auto p = object_at(scene, "placements").begin(); p != object_at(scene, "placements").end(); ++p) {
     const std::string chr = p->value("entry", std::string());
-    const json now = gen::placement_at(*p, action_t); // where it is at this point of the action
+    const json now = gen::where_at(scene, cast, p.key(), action_t); // where it is at this point of the action (a thing: in a hand, or put down)
     ATM_TRY(const bool drawn_here, item_of(p.key(), chr, true, now.value("pose", std::string("standing"))));
     if (!drawn_here) {
       not_drawn.push_back({{"placement", p.key()}, {"entry", chr}, {"name", object_at(cast, chr.c_str()).value("name", chr)}, {"why", "no 3D model"}});
@@ -360,6 +385,18 @@ Result<json> Engine::Impl::shot_render(const json &params) {
         const std::string sentence = gen::pose_sentence(it.name, it.pose, it.pose == "sitting" ? seat : std::string());
         one["pose"] = it.pose;
         one["pose_words"] = sentence;
+        poses += (poses.empty() ? "" : " ") + sentence;
+      }
+      // Things in the hand and things put down (Step 13), said first like a pose, so the first frame has them where they are.
+      if (it.kind == "character") {
+        if (const std::string thing = gen::held_by(scene, cast, it.id, action_t); !thing.empty()) {
+          const std::string sentence = it.name + " holds " + the_thing(scene, cast, thing) + " in the right hand.";
+          one["holds"] = thing;
+          poses += (poses.empty() ? "" : " ") + sentence;
+        }
+      } else if (const json where = gen::thing_at(scene, cast, it.id, action_t); where.contains("put_on")) {
+        const std::string sentence = capitalised(the_thing(scene, cast, it.id)) + " is " +
+                                     (where["put_on"].is_string() ? "on " + the_thing(scene, cast, where["put_on"].get<std::string>()) : std::string("on the ground")) + ".";
         poses += (poses.empty() ? "" : " ") + sentence;
       }
     }
@@ -630,6 +667,16 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     warnings.push_back(warn);
   for (const std::string &warn : gen::follow_warnings(w.scene, w.shot, w.cast, seconds))
     warnings.push_back(warn);
+  // A thing someone holds or picks up (Step 13) that is too small in the frame to be seen at the size the video is made.
+  for (const json &p : guides.value("placements", json::array())) {
+    const std::string pid = p.value("placement", std::string());
+    bool in_hand = false;
+    for (auto q = object_at(w.scene, "placements").begin(); q != object_at(w.scene, "placements").end(); ++q)
+      in_hand = in_hand || q->value("holds", json()) == pid || (q->value("end", json()).is_object() && (*q)["end"].value("take", json()) == pid);
+    const json box = p.value("box", json());
+    if (in_hand && box.is_array() && box.size() == 4 && box[3].get<double>() - box[1].get<double>() < 0.02)
+      warnings.push_back(p.value("name", pid) + " is under 2 % of the frame's height: the video will hardly show it, or lose it. A closer shot, or a longer lens.");
+  }
   json end_guides = json::object(), end_frame = json();
   if (moves) {
     json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}, {"at", "end"}};

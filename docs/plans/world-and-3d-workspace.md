@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -1015,6 +1015,111 @@ once); handheld shake; following along a path through several points (walks are 
 - 12f: [world] test (72 checks and more for the joined walk words); `ux_shot_follow.ps1` (a camera end replaced by a follow, words,
   slider, free view path, Stays and turns, Nobody, Ctrl+Z).
 - Not done: a follow mark on the free view's camera other than the path; following a thing.
+
+## Step 13: paths and things (designed and built 2026-12-16)
+
+Step 10's walk is one straight line, and things never move: a person cannot go round a table, and a cup she picks up is still on
+the table in the next shot (or doubles, as video models like to do). In a film, people go somewhere by a way, and they carry, take,
+put down and hand over things; continuity breaks most often on exactly these (the glass in the wrong hand, the bag that vanishes).
+The 3D can hold where every thing is at every moment, and say it.
+
+### 13a: the data: a path through points
+- A person's `end` may have `via`: a list of up to 8 ground points [x, y, z] she walks through, in order, between her start and her
+  end. The walk is the line through them: straight legs, facing the way each leg goes, at the walk's one speed (1.2 m/s, as Step 10,
+  the shot's length decides the real speed). null or [] takes them away; the end and its turn and pose stay as Step 10.
+- `gen::placement_at` follows the legs; the parts of the action stay walk, turn, pose (13b adds the hand parts). Step 12's follow
+  and walk_seconds use the whole path's length. The layout hash already holds `end`.
+- Checked: points of three numbers, at most 8. A leg under 0.3 m is allowed (it is just a short step), no refusal.
+
+### 13b: the data: things in hand
+A person holds at most one thing at a time (two hands later). All of it sits on the person who does it, so a thing has no data of its
+own and cannot get out of step:
+- `holds`: a placement (a prop placed in the scene) she has in her hand from the start (a bag, a cup). The thing's own position is
+  where it is drawn only while nobody holds it.
+- `end.take`: a thing she picks up on her way: at the point of her path nearest to it (start, a via point or the end; it must be
+  within 1 m of that point, else a problem: "the cup is 2.3 m from Mara's path: add a point on the way beside it"). She stops there
+  for 0.8 s.
+- `end.leave`: what she does at the end with the thing she has: "put" (puts it down: on the thing within 1 m of her end, at its top,
+  else on the ground 0.4 m in front of her) or {give: placement} (hands it to that person, who holds it from then on). Without it
+  she keeps it.
+- `gen::thing_at(scene, placement, t)`: where a thing is at t: in the hand of whoever has it (at their right side, 0.25 m out, at 0.9
+  of their height standing, lower sitting; turned with them), else where it was put, else its own position. shot.render, the
+  guides, the cuts and the editor's views draw things with it (today they read the placement as it is).
+- The action's parts become walk (with the 0.8 s stop at a take), turn, hand (put or give: 1.0 s), pose. A give happens when both
+  have reached it; checked with a warning (no refusal) when they are more than 1.2 m apart then ("Mara and Tomas are 3.1 m apart when
+  she hands over the cup").
+- Checked (G_WORLD): holds / take / give name things or people placed in the scene of the right kind (things: props, not places or
+  people; give: a person, not herself); one thing at a time (holds and take both: refused, "Mara already holds the bag: leave it
+  first"); a thing held or taken by two people refused. Unplacing a thing or a person takes it out of every holds / take / leave
+  (as Step 12 does for follows).
+
+### 13c: the words
+- The path: legs said by the thing they pass ("walks past the lamp" when a via point is within 1.5 m of a thing; "walks round the
+  table" when the path turns over 120 degrees round one thing), else by the camera as today, joined with ", then" for a turn over
+  45 degrees between legs ("walks towards the camera, then to the left"). Two legs within 30 degrees are said as one.
+- The hands, in the order they happen: "Mara picks up the cup from the table, walks round the bench to the door and hands the cup
+  to Tomas." / "puts the cup down on the table" / "puts the bag down". The giver's sentence says it; the receiver is said by name.
+- Holding, as a pose (Step 5: said first, so the first frame shows it): "Mara stands holding a cup in her right hand." For each
+  person who has a thing at the shot's start (holds, or took it in an earlier part of the action shown by an earlier shot).
+- A shot whose span shows the time after a put or a give says where the thing is now ("The cup is on the table.") only when the
+  thing is in the frame, so the model does not paint it back into her hand.
+- Warnings (no refusal): a take or a hand part in under 0.8 s of the shot ("this will look rushed", Step 10's rule); a thing too
+  small to see in the frame at draft size (under 2 % of the frame's height: "the cup will be hard to see: a closer shot").
+
+### 13d: the editor
+- World and the Shot free view, a selected person with an end: "Add a point on the way" (in the middle of the last leg), the
+  points drawn as dots on the path line; a click on a dot picks it (the handle moves it, Delete or "Remove this point" takes it).
+- The person's Properties, "In the hand": Holds (Nothing, or the props placed), Picks up on the way (Nothing, or the props near the
+  path), At the end: Keeps it / Puts it down / Hands it to (the people placed). The action in words under it, with the warnings.
+- The views draw a held thing at the hand, moving with the slider; a thing that will be picked up is drawn where it is until then.
+
+### 13e: the lab (ComfyUI, no download)
+- A room of stand-ins: a table, a cup on it, a door frame, a bench, a bag. (1) Mara walks round the table to the door (path), 2 seeds
+  and a straight-walk control; (2) she picks up the cup on the way and puts it down on the bench, 2 seeds; (3) Mara carries the bag
+  and hands it to Tomas, 2 seeds; (4) the take split over two shots (wide: she picks it up; close: she walks with it), 2 seeds. About
+  9 videos of 5-7 s (about 25 min).
+- Questions: does she go round (not through) the table; does the cup leave the table and not come back or double; is the cup in her
+  hand in the second shot's first frame and all through it; does the bag end in Tomas's hand; which hand.
+
+### 13f: tests
+- [world]: via kept and checked, placement_at along the legs, path words (past, round, then); holds / take / leave kept and checked
+  (wrong kind, one at a time, two holders, too far from the path); thing_at before, during and after a take, a put on a thing and on
+  the ground, a give; the holding pose words and "the cup is on the table" after; the warnings; walk_seconds with the stop; the
+  guides drawing the cup in the hand (GPU); unplace cleaning; Undo.
+- UI: `ux_person_path.ps1` (add two points, move one, remove one, the words) and `ux_person_hands.ps1` (holds, picks up, hands to,
+  the slider showing the cup move, Ctrl+Z). The Step 10 and 12 tests again (placement_at changed).
+
+Not in this step: two hands (a thing in each), things pushed or dragged (a chair, a door that opens), a thing thrown, a thing
+that moves on its own (a car, a ball), following a thing with the camera, curved paths (the legs are straight).
+
+### As built (2026-12-16)
+- 13a: an end's `via` (up to 8 points; null or [] takes them away), checked by G_WORLD. `gen::placement_at` now takes the scene
+  (`placement_at(scene, placement, t)`: the stop of a take needs where the thing is); all callers changed. The walk is the legs at one
+  pace, each faced the way it goes (a first leg too short to have a way faces the next one's). walk_seconds and the follow use the
+  whole path and the stops.
+- 13b: `holds`, `end.take`, `end.leave` ("put" | {give}) as designed, by plc ID or name in scene.create / scene.update (place and move;
+  a name may be one placed in the same call: the hand fields are added after every new placement, and the patch turns the
+  placeholders into the new IDs). `gen::thing_at` ({position, turn, held_by?, put_on?}), `gen::where_at` (either by kind),
+  `gen::held_by` (what a person has at t). A held thing is at the right hand, held at its middle. A give takes place at the giver's
+  hand part (not "when both have reached it"); a receiver cannot leave it again (leave needs a holds or a take of one's own). Checks
+  as designed; unplacing a thing or a person takes it out of every holds, take and leave.
+- 13c: the words as designed, with two changes found while building: a detour round a thing is said as the camera sees it ("walks
+  behind the table", "in front of the table", else "round the table"), not by how much the path bends; legs the same way as the
+  camera sees them are said once ("walks away from the camera", not three times). Things under 30 cm every way (a cup, a phone) are
+  not places to walk to, pass, sit on or put on. The holding sentence ("Mara holds the bag in the right hand.") and "The cup is on
+  the bench." after a put go with the poses, said first. Warnings: a pick up under 0.75 s, a put or a give under 0.8 s, a give between
+  two over 1.2 m apart, and (shot.generate) a held or taken thing under 2 % of the frame's height. New stand-in guesses for things
+  carried (bag, handbag, backpack, briefcase, book, phone, glass, bowl, plate, ...).
+- 13d: Properties of a person: "On the way" (each point's fields and an x to take it away; "Add a point on the way" in the middle of
+  the last leg); "In the hand": Holds, Picks up (only with an end), At the end (Keeps it / Puts it down / Hands it to ...); picking a
+  take takes holds away and the other way round. The views draw things where they are at the slider's time (in a hand, put down) and
+  a cross at each point on the way. Not as designed: the points are not picked or dragged in the viewport (the fields edit them).
+- 13e (FILM_LAB 66): picks up 3 of 3, hands over 2 of 2, the thing in hand in a second shot's first frame 1 of 1; puts down 1 of 3
+  (done only alone in its shot: one hand action per shot); a path behind the table 0 of 2 (the first frame put the table against the
+  wall). The first frames are the weak part: half painted (the hand-over), framed closer than the guide (the cup).
+- 13f: [world] test (80 checks, GPU guides included); `ux_person_path.ps1`, `ux_person_hands.ps1`; all 133 UI tests pass.
+- Not done: dragging the points in the viewport; the length of a shot still 5 s by default without lines (shot_seconds), so a shot with
+  a pick up and a put down needs its seconds given; the first frame's depth (the room around a thing) is not held by the guides.
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

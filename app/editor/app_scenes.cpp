@@ -109,7 +109,7 @@ std::vector<SceneItem> App::scene_items(const json &scene, int &without, double 
     const bool moves = atm::gen::placement_moves(*p);
     // The selected one with End chosen stands at its end; the others where the action has them at t.
     const double here = moves && p.key() == selected_placement_ && place_end_ ? 1.0 : t;
-    const json now = atm::gen::placement_at(*p, here);
+    const json now = atm::gen::where_at(scene, cast, p.key(), here); // a thing: in a hand, or where it was put (Step 13)
     SceneItem item;
     if (!entry_model(entry, now.value("pose", std::string("standing")), item)) {
       ++without;
@@ -121,7 +121,7 @@ std::vector<SceneItem> App::scene_items(const json &scene, int &without, double 
     items.push_back(std::move(item));
     if (!ghosts || !moves)
       continue;
-    const json other = atm::gen::placement_at(*p, here >= 1.0 ? 0.0 : 1.0); // the other end of the walk, faint
+    const json other = atm::gen::placement_at(scene, *p, here >= 1.0 ? 0.0 : 1.0); // the other end of the walk, faint
     SceneItem ghost;
     if (entry_model(entry, other.value("pose", std::string("standing")), ghost)) {
       ghost.id = p.key() + "/~";
@@ -131,8 +131,21 @@ std::vector<SceneItem> App::scene_items(const json &scene, int &without, double 
       items.push_back(std::move(ghost));
     }
     if (paths) {
-      const json a = atm::gen::placement_at(*p, 0.0)["position"], b = atm::gen::placement_at(*p, 1.0)["position"];
-      paths->push_back({a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), b[0].get<float>(), b[1].get<float>(), b[2].get<float>()});
+      // The walk's line on the ground, through the points on the way (Step 13).
+      std::vector<json> points = {atm::gen::placement_at(scene, *p, 0.0)["position"]};
+      for (const json &v : (*p)["end"].value("via", json::array()))
+        if (v.is_array() && v.size() == 3)
+          points.push_back(v);
+      points.push_back(atm::gen::placement_at(scene, *p, 1.0)["position"]);
+      for (size_t i = 0; i + 1 < points.size(); ++i) {
+        const json &a = points[i], &b = points[i + 1];
+        paths->push_back({a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), b[0].get<float>(), b[1].get<float>(), b[2].get<float>()});
+        if (i > 0) { // a point on the way: a small cross on the ground
+          const float x = a[0].get<float>(), y = a[1].get<float>(), z = a[2].get<float>();
+          paths->push_back({x - 0.15f, y, z - 0.15f, x + 0.15f, y, z + 0.15f});
+          paths->push_back({x - 0.15f, y, z + 0.15f, x + 0.15f, y, z - 0.15f});
+        }
+      }
     }
   }
   return items;
@@ -403,7 +416,7 @@ void App::draw_placement_form() {
   const json &entry = object_in(object_in(doc_, "cast"), placement.value("entry", std::string()).c_str());
   const bool person = entry.value("kind", std::string("character")) == "character";
   const bool moves = atm::gen::placement_moves(placement), end = moves && place_end_;
-  const json shown = atm::gen::placement_at(placement, end ? 1.0 : 0.0); // the end the fields edit
+  const json shown = atm::gen::placement_at(scene, placement, end ? 1.0 : 0.0); // the end the fields edit
   if (!place_form_active_) {
     const json pos = shown.value("position", json::array({0.0, 0.0, 0.0}));
     for (int i = 0; i < 3; ++i)
@@ -503,11 +516,180 @@ void App::draw_placement_form() {
     ui_mark("field:place_pose");
     if (ImGui::IsItemHovered() && !atm::gen::uses_stand_in(entry))
       ImGui::SetTooltip("The words of a shot say the pose; a model of its own is drawn as it is.");
+    if (moves)
+      draw_placement_path(placement);
+    draw_placement_hands(scene, placement, moves);
   }
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
   if (soft_button("place_remove", "Take out of the scene", ImVec2(0.0f, 28.0f)))
     pending_ = [this] { world_unplace(); };
   ImGui::Dummy(ImVec2(0.0f, 10.0f));
+}
+
+// The points a person walks through on the way to their end (Step 13): each typed in or dragged, taken away; one more in the middle of
+// the last leg. Each change is a scene.update (one Undo).
+void App::draw_placement_path(const json &placement) {
+  const json via = placement["end"].value("via", json::array());
+  if (!via_active_ || via_edit_.size() != via.size()) {
+    via_edit_.clear();
+    for (const json &v : via)
+      if (v.is_array() && v.size() == 3)
+        via_edit_.push_back({v[0].get<float>(), v[1].get<float>(), v[2].get<float>()});
+  }
+  const auto send = [this, pid = selected_placement_](json points) {
+    pending_ = [this, pid, points] {
+      world_scene_update({{"move", json::array({{{"placement", pid}, {"end", {{"via", points.empty() ? json(nullptr) : points}}}}})}}, "via");
+    };
+  };
+  const auto as_json = [this] {
+    json out = json::array();
+    for (const auto &v : via_edit_)
+      out.push_back({round_to(v[0], 0.001), round_to(v[1], 0.001), round_to(v[2], 0.001)});
+    return out;
+  };
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::TextColored(hexv(look::fg3), "On the way (points they walk through, in order)");
+  bool active = false;
+  for (size_t i = 0; i < via_edit_.size(); ++i) {
+    ImGui::PushID(int(i));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 34.0f);
+    ImGui::DragFloat3("##via", via_edit_[i].data(), 0.01f, -1000.0f, 1000.0f, "%.2f");
+    ui_mark("field:place_via:" + std::to_string(i));
+    active = active || ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit())
+      send(as_json());
+    ImGui::SameLine(0.0f, 4.0f);
+    if (soft_button(("place_via_remove:" + std::to_string(i)).c_str(), "x", ImVec2(30.0f, ImGui::GetFrameHeight()))) {
+      json points = as_json();
+      points.erase(points.begin() + long(i));
+      send(points);
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Take this point away");
+    ImGui::PopID();
+  }
+  via_active_ = active;
+  if (via_edit_.size() < 8 && soft_button("place_add_via", "Add a point on the way", ImVec2(0.0f, 26.0f))) {
+    // In the middle of the last leg: from the last point (or the start) to the end.
+    const json from = via.empty() ? placement.value("position", json::array({0.0, 0.0, 0.0})) : via.back();
+    const json to = placement["end"].value("position", placement.value("position", json::array({0.0, 0.0, 0.0})));
+    json points = as_json();
+    points.push_back({round_to(float((from[0].get<double>() + to[0].get<double>()) * 0.5), 0.001), 0.0,
+                      round_to(float((from[2].get<double>() + to[2].get<double>()) * 0.5), 0.001)});
+    send(points);
+    say("A point on the way, in the middle of the last part of the walk: move it to walk round something.", false, true);
+  }
+}
+
+// What a person has in the hand (Step 13): a thing held from the start, one picked up on the way, and what they do with it at the end.
+void App::draw_placement_hands(const json &scene, const json &placement, bool moves) {
+  const json &cast = object_in(doc_, "cast");
+  std::vector<std::pair<std::string, std::string>> things, people; // placement, name
+  for (auto p = object_in(scene, "placements").begin(); p != object_in(scene, "placements").end(); ++p) {
+    const json &e = object_in(cast, p->value("entry", std::string()).c_str());
+    const std::string kind = e.value("kind", std::string("character")), name = e.value("name", p.key());
+    if (kind == "prop")
+      things.emplace_back(p.key(), name);
+    else if (kind == "character" && p.key() != selected_placement_)
+      people.emplace_back(p.key(), name);
+  }
+  const auto name_of = [](const std::vector<std::pair<std::string, std::string>> &list, const std::string &pid) {
+    for (const auto &[id, name] : list)
+      if (id == pid)
+        return name;
+    return std::string("Nothing");
+  };
+  const json end = placement.value("end", json());
+  const std::string holds = placement.value("holds", json()).is_string() ? placement["holds"].get<std::string>() : std::string();
+  const std::string take = end.is_object() && end.value("take", json()).is_string() ? end["take"].get<std::string>() : std::string();
+  const json leave = end.is_object() ? end.value("leave", json()) : json();
+  const auto move = [this, pid = selected_placement_](json m, const char *what) {
+    m["placement"] = pid;
+    pending_ = [this, m, what] { world_scene_update({{"move", json::array({m})}}, what); };
+  };
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::TextColored(hexv(look::fg3), "In the hand");
+  if (things.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::fg3), "Place a thing in the scene (a cup, a bag) to give it to someone.");
+    ImGui::PopTextWrapPos();
+    return;
+  }
+  const float label_w = 92.0f;
+  // Holds from the start; picking one takes away a thing picked up on the way (one thing at a time).
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Holds");
+  ImGui::SameLine(label_w);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##place_holds", name_of(things, holds).c_str())) {
+    if (ImGui::Selectable("Nothing", holds.empty()) && !holds.empty())
+      move({{"holds", nullptr}}, "holds");
+    ui_mark("place_holds_pick:Nothing");
+    for (const auto &[pid, name] : things) {
+      if (ImGui::Selectable(name.c_str(), pid == holds) && pid != holds) {
+        json m = {{"holds", pid}};
+        if (!take.empty())
+          m["end"] = {{"take", nullptr}};
+        move(m, "holds");
+      }
+      ui_mark("place_holds_pick:" + name);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:place_holds");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("A thing in the right hand from the start of the scene's action");
+  if (!moves) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(hexv(look::fg3), "Add where they go to pick something up on the way, put it down or hand it over.");
+    ImGui::PopTextWrapPos();
+    return;
+  }
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "Picks up");
+  ImGui::SameLine(label_w);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##place_take", name_of(things, take).c_str())) {
+    if (ImGui::Selectable("Nothing", take.empty()) && !take.empty())
+      move({{"end", {{"take", nullptr}}}}, "take");
+    ui_mark("place_take_pick:Nothing");
+    for (const auto &[pid, name] : things) {
+      if (ImGui::Selectable(name.c_str(), pid == take) && pid != take) {
+        json m = {{"end", {{"take", pid}}}};
+        if (!holds.empty())
+          m["holds"] = nullptr;
+        move(m, "take");
+      }
+      ui_mark("place_take_pick:" + name);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:place_take");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("A thing they pick up on the way, where their path passes within a metre of it");
+  if (holds.empty() && take.empty())
+    return;
+  const std::string give = leave.is_object() ? leave.value("give", std::string()) : std::string();
+  const std::string shown = leave == "put" ? "Puts it down" : !give.empty() ? "Hands it to " + name_of(people, give) : "Keeps it";
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(hexv(look::fg2), "At the end");
+  ImGui::SameLine(label_w);
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##place_leave", shown.c_str())) {
+    if (ImGui::Selectable("Keeps it", leave.is_null()) && !leave.is_null())
+      move({{"end", {{"leave", nullptr}}}}, "leave");
+    ui_mark("place_leave_pick:Keeps it");
+    if (ImGui::Selectable("Puts it down", leave == "put") && leave != "put")
+      move({{"end", {{"leave", "put"}}}}, "leave");
+    ui_mark("place_leave_pick:Puts it down");
+    for (const auto &[pid, name] : people) {
+      if (ImGui::Selectable(("Hands it to " + name).c_str(), pid == give) && pid != give)
+        move({{"end", {{"leave", {{"give", pid}}}}}}, "leave");
+      ui_mark("place_leave_pick:" + name);
+    }
+    ImGui::EndCombo();
+  }
+  ui_mark("field:place_leave");
 }
 
 std::vector<std::array<float, 6>> App::talk_lines(const json &scene, double t) const {
@@ -524,7 +706,7 @@ std::vector<std::array<float, 6>> App::talk_lines(const json &scene, double t) c
         std::find(pairs.begin(), pairs.end(), std::make_pair(to, who)) != pairs.end())
       continue;
     pairs.emplace_back(who, to);
-    const json a = atm::gen::placement_at(placements[who], t)["position"], b = atm::gen::placement_at(placements[to], t)["position"];
+    const json a = atm::gen::placement_at(scene, placements[who], t)["position"], b = atm::gen::placement_at(scene, placements[to], t)["position"];
     out.push_back({a[0].get<float>(), 0.0f, a[2].get<float>(), b[0].get<float>(), 0.0f, b[2].get<float>()});
   }
   return out;
