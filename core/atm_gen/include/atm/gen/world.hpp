@@ -161,9 +161,11 @@ std::vector<std::string> follow_warnings(const json &scene, const json &shot, co
 // there (FILM_LAB 66, 67): a person who walks in the shot and is, as its camera sees it, behind a thing standing on the ground
 // (a prop 40 cm high or more that nobody carries): farther from the camera than it and in line with it. For each such stretch the
 // time she is most in line with it, none in the first or last second of the shot; at most 2 a shot, the most hidden first, then in
-// time order: [{"t": 0..1 of the shot, "seconds", "who": placement, "behind": placement, "words": "Mara is behind the table, half
-// hidden by it."}].
-json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds);
+// time order: [{"t": 0..1 of the shot, "seconds", "who": placement, "behind": placement, "words": "Mara, walking, is behind the table,
+// half hidden by it."}]. Step 16: none for someone who starts on the far side of the thing, near it (said in `notes`); with `lead`, before
+// the first one a lead-in halfway from the start of her walk, when that is 1.5 s or more ("lead": true, "words": "Mara, walking towards
+// the table."); at most 3 in all.
+json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds, bool lead = true, std::vector<std::string> *notes = nullptr);
 
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);

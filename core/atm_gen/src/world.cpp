@@ -1242,10 +1242,11 @@ std::vector<std::string> follow_warnings(const json &scene, const json &shot, co
   return out;
 }
 
-json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds) {
+json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds, bool lead, std::vector<std::string> *notes) {
   struct Run {
     double t = 0.0, score = 1e30;
     std::string who, behind;
+    bool walking = false;
   };
   std::vector<Run> runs;
   seconds = std::max(0.5, seconds);
@@ -1255,6 +1256,10 @@ json keyframe_times(const json &scene, const json &shot, const json &cast, doubl
     if (!is_person(cast, *p) || !placement_moves(*p))
       continue;
     const Action act = action_of(scene, *p);
+    const auto walking_at = [&](double t) { // moving then (Step 16a: the words say so)
+      const V3 a = state_at(act, action_time(shot, std::max(0.0, t - 1.0 / kSteps))).at, b = state_at(act, action_time(shot, std::min(1.0, t + 1.0 / kSteps))).at;
+      return ground_length(minus(a, b)) > 0.01;
+    };
     for (auto x = placements.begin(); x != placements.end(); ++x) {
       const json &entry = object_at(cast, text_at(*x, "entry").c_str());
       if (entry.value("kind", std::string()) != "prop" || thing_moves(scene, x.key()) || small_thing(entry) || entry_height(cast, *x, 0.75) < 0.4)
@@ -1265,6 +1270,20 @@ json keyframe_times(const json &scene, const json &shot, const json &cast, doubl
                               ? std::max(size[0].get<double>(), size[2].get<double>()) * 0.5
                               : 0.6;
       const V3 c = point_of(x->value("position", json::array({0, 0, 0})));
+      // Already on its far side, near it, when the shot starts (Step 16c): the first frame shows her beyond it, and the video keeps her
+      // there without help; a keyframe did harm (FILM_LAB 68, Around).
+      {
+        const json cam = camera_at(scene, shot, 0.0);
+        const V3 at = point_of(cam["position"]), target = point_of(cam["target"]);
+        const V3 f = unit(V3{target.x - at.x, 0.0, target.z - at.z});
+        const V3 me = state_at(act, action_time(shot, 0.0)).at;
+        const double zt = dot(minus(c, at), f), zp = dot(minus(me, at), f);
+        if (zt > 0.3 && zp > zt + 0.3 && ground_length(minus(me, c)) < half + 2.0) {
+          if (notes)
+            notes->push_back(placed_name(scene, cast, p.key()) + " starts behind " + the_name(placed_name(scene, cast, x.key())) + ": no keyframe.");
+          continue;
+        }
+      }
       Run run;
       bool in = false;
       const auto close = [&] {
@@ -1298,6 +1317,7 @@ json keyframe_times(const json &scene, const json &shot, const json &cast, doubl
           run.t = t;
           run.who = p.key();
           run.behind = x.key();
+          run.walking = walking_at(t);
         }
       }
       close();
@@ -1308,12 +1328,36 @@ json keyframe_times(const json &scene, const json &shot, const json &cast, doubl
     runs.resize(2);
   std::sort(runs.begin(), runs.end(), [](const Run &a, const Run &b) { return a.t < b.t; });
   json out = json::array();
+  const auto entry = [&](double t, const Run &r, bool is_lead) {
+    const std::string who = placed_name(scene, cast, r.who), thing = the_name(placed_name(scene, cast, r.behind));
+    json one = {{"t", std::round(t * 1000.0) / 1000.0},
+                {"seconds", std::round(t * seconds * 100.0) / 100.0},
+                {"who", r.who},
+                {"behind", r.behind},
+                {"words", is_lead ? who + ", walking towards " + thing + "."
+                                  : who + (r.walking ? ", walking," : "") + " is behind " + thing + ", half hidden by it."}};
+    if (is_lead)
+      one["lead"] = true;
+    return one;
+  };
+  // The lead-in (Step 16a): halfway between the start of her walk in the shot and the first time behind, when that is 1.5 s or more,
+  // so the video model sees her already on the way (FILM_LAB 68: with only the far picture she stood, then jumped).
+  if (lead && !runs.empty()) {
+    const Run &r = runs.front();
+    const Action act = action_of(scene, object_at(placements, r.who.c_str()));
+    const V3 at0 = state_at(act, action_time(shot, 0.0)).at;
+    double t0 = 0.0;
+    for (int i = 1; i <= kSteps && double(i) / kSteps < r.t; ++i)
+      if (ground_length(minus(state_at(act, action_time(shot, double(i) / kSteps)).at, at0)) > 0.05) {
+        t0 = double(i - 1) / kSteps;
+        break;
+      }
+    const double tl = (t0 + r.t) * 0.5;
+    if ((r.t - t0) * seconds >= 1.5 && tl * seconds >= 1.0)
+      out.push_back(entry(tl, r, true));
+  }
   for (const Run &r : runs)
-    out.push_back({{"t", std::round(r.t * 1000.0) / 1000.0},
-                   {"seconds", std::round(r.t * seconds * 100.0) / 100.0},
-                   {"who", r.who},
-                   {"behind", r.behind},
-                   {"words", placed_name(scene, cast, r.who) + " is behind " + the_name(placed_name(scene, cast, r.behind)) + ", half hidden by it."}});
+    out.push_back(entry(r.t, r, false));
   return out;
 }
 

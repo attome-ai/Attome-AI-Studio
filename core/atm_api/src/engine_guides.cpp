@@ -1203,7 +1203,10 @@ Result<json> Engine::Impl::shot_keyframes(const ShotWork &w, const json &params,
     return out;
   if (!ask.is_array() && ask != "auto")
     return bad_param("keyframes", "must be \"auto\", \"off\" or a list of seconds into the shot");
-  json times = gen::keyframe_times(w.scene, w.shot, w.cast, seconds);
+  std::vector<std::string> notes;
+  json times = gen::keyframe_times(w.scene, w.shot, w.cast, seconds, ask.is_array() ? false : params.value("keyframe_lead", true), &notes);
+  for (const std::string &note : notes) // Step 16c: already behind it at the start
+    warnings.push_back(note);
   if (ask.is_array()) { // the seconds asked, for the first one behind a thing the shot has
     if (times.empty() && !ask.empty())
       return bad_param("keyframes", "has times, but nobody in this shot walks behind a thing (a keyframe shows that moment)");
@@ -1250,6 +1253,7 @@ Result<json> Engine::Impl::shot_keyframes(const ShotWork &w, const json &params,
     const json &k = times[n];
     const std::string who = k.value("who", std::string()), behind = k.value("behind", std::string());
     const std::string what = k.value("words", std::string());
+    const bool lead = k.value("lead", false);
     // 1. Where she is in the first frame, and how much bigger or smaller than in the guide: found by her light, and only when her edges
     // find her in the same place (FILM_LAB 68: where the two agreed, she was found right in 6 of 6 frames).
     const std::string her_mask = start_mask(who);
@@ -1323,7 +1327,28 @@ Result<json> Engine::Impl::shot_keyframes(const ShotWork &w, const json &params,
         d[0] = s[0], d[1] = s[1], d[2] = s[2];
         her_area[size_t(y) * W + x] = 1.0f;
       }
-    // 5. How much each pixel may change: her place then, grown and softened, at `strength`; her old spot at 0.5; the rest 0.
+    // Her old body (Step 16b): where the first frame has her, carried by her own match; less the part her new place covers. A keyframe
+    // where it is still her shows her twice in the video (FILM_LAB 68, seed 4).
+    ATM_TRY(Mask her0, read_mask(her_mask));
+    std::vector<uint8_t> old_body(size_t(W) * size_t(H), 0);
+    size_t old_all = 0, old_free = 0;
+    {
+      const auto p0 = her.to_frame(her_box[0], her_box[1]), p1 = her.to_frame(her_box[2], her_box[3]);
+      for (int y = std::max(0, int(p0[1] * H)); y < std::min(H, int(p1[1] * H) + 1); ++y)
+        for (int x = std::max(0, int(p0[0] * W)); x < std::min(W, int(p1[0] * W) + 1); ++x) {
+          const double gx = her.cx + ((x + 0.5) / W - her.dx - her.cx) / her.scale, gy = her.cy + ((y + 0.5) / H - her.dy - her.cy) / her.scale;
+          if (!her0.at(gx, gy))
+            continue;
+          ++old_all;
+          if (her_area[size_t(y) * W + x] > 0.0f)
+            continue;
+          old_body[size_t(y) * W + x] = 1;
+          ++old_free;
+        }
+    }
+    const bool check_old = old_all > 0 && double(old_free) >= 0.3 * double(old_all); // a short walk: her new place covers the old one
+    // 5. How much each pixel may change: her place then, grown and softened, at `strength`; her old spot at 0.5 (0.75 when made again
+    // because she was still there); the rest 0.
     const int r = std::max(4, W / 45);
     std::vector<float> grown(her_area.size(), 0.0f);
     for (int y = 0; y < H; ++y)
@@ -1334,73 +1359,100 @@ Result<json> Engine::Impl::shot_keyframes(const ShotWork &w, const json &params,
               grown[size_t(yy) * W + xx] = 1.0f;
     box_blur(grown, W, H, r / 2);
     box_blur(old_area, W, H, std::max(2, W / 120));
-    std::vector<uint8_t> grey(map.size());
-    for (size_t i = 0; i < map.size(); ++i) {
-      map[i] = std::max(grown[i] * float(strength), old_area[i] * 0.5f);
-      grey[i] = uint8_t(std::lround(std::clamp(map[i], 0.0f, 1.0f) * 255.0f));
-    }
-    // 6. The picture: the first frame's model and seed, the words of that moment with what she does there said first. The start picture
-    // and the map are kept beside it (name_start.png, name_strength.png).
     const ShotWords words = shot_words(at_guides, w.cast);
-    const std::string stem = to_utf8(w.pr->dir / ".attome" / "frames" /
-                                     fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_key" + std::to_string(n) + "_" + new_id("f").substr(2, 10)));
-    const std::string path = stem + ".png", start_path = stem + "_start.png", map_path = stem + "_strength.png";
-    ATM_CHECK(media::write_png(start_path, start.bgrx.data(), W, H));
-    ATM_CHECK(write_grey(map_path, grey, W, H));
-    json image = {{"prompt", what + " " + (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
-                  {"start_image", start_path}, {"strength_map", map_path}, {"output", path}}; // the size: as the first frame was made
-    if (frame.value("seed", json()).is_number_integer())
-      image["seed"] = frame["seed"];
-    if (!frame.value("image_model", std::string()).empty())
-      image["model"] = frame["image_model"];
-    ATM_TRY(json made, gen_image(image));
-    // 7. The check: outside what may change it must still be the first frame, or it is another room (Step 9's end picture) and dropped.
-    double outside = 0.0;
-    {
-      auto a = media::read_still(path, 384, 384), b = media::read_still(first, 384, 384);
-      if (a && b && a->width == b->width && a->height == b->height) {
-        double sum = 0.0;
-        size_t count = 0;
-        for (int y = 0; y < a->height; ++y)
-          for (int x = 0; x < a->width; ++x) {
-            const int mx = std::min(W - 1, x * W / a->width), my = std::min(H - 1, y * H / a->height);
-            if (map[size_t(my) * W + mx] > 0.01f)
-              continue;
-            const size_t i = size_t(y) * a->width + x;
-            sum += std::abs(int(a->nv12[i]) - int(b->nv12[i]));
-            ++count;
+    std::vector<uint8_t> was(media::nv12_size(W, H));
+    media::bgrx_to_nv12(f.bgrx.data(), W, H, was.data());
+    const double limit = params.value("keyframe_outside", 6.0), still_limit = params.value("keyframe_still", 10.0);
+    json one;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const float old_strength = attempt == 0 ? 0.5f : 0.75f;
+      std::vector<uint8_t> grey(map.size());
+      for (size_t i = 0; i < map.size(); ++i) {
+        map[i] = std::max(grown[i] * float(strength), old_area[i] * old_strength);
+        grey[i] = uint8_t(std::lround(std::clamp(map[i], 0.0f, 1.0f) * 255.0f));
+      }
+      // 6. The picture: the first frame's model and seed (the next seed when made again), the words of that moment with what she does
+      // there said first. The start picture and the map are kept beside it (name_start.png, name_strength.png).
+      const std::string stem = to_utf8(w.pr->dir / ".attome" / "frames" /
+                                       fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_key" + std::to_string(n) + "_" + new_id("f").substr(2, 10)));
+      const std::string path = stem + ".png", start_path = stem + "_start.png", map_path = stem + "_strength.png";
+      ATM_CHECK(media::write_png(start_path, start.bgrx.data(), W, H));
+      ATM_CHECK(write_grey(map_path, grey, W, H));
+      json image = {{"prompt", what + " " + (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
+                    {"start_image", start_path}, {"strength_map", map_path}, {"output", path}}; // the size: as the first frame was made
+      if (frame.value("seed", json()).is_number_integer())
+        image["seed"] = frame["seed"].get<int64_t>() + attempt;
+      if (!frame.value("image_model", std::string()).empty())
+        image["model"] = frame["image_model"];
+      ATM_TRY(json made, gen_image(image));
+      // 7. The checks. Outside what may change it must still be the first frame, or it is another room (Step 9's end picture).
+      double outside = 0.0;
+      {
+        auto a = media::read_still(path, 384, 384), b = media::read_still(first, 384, 384);
+        if (a && b && a->width == b->width && a->height == b->height) {
+          double sum = 0.0;
+          size_t count = 0;
+          for (int y = 0; y < a->height; ++y)
+            for (int x = 0; x < a->width; ++x) {
+              const int mx = std::min(W - 1, x * W / a->width), my = std::min(H - 1, y * H / a->height);
+              if (map[size_t(my) * W + mx] > 0.01f)
+                continue;
+              const size_t i = size_t(y) * a->width + x;
+              sum += std::abs(int(a->nv12[i]) - int(b->nv12[i]));
+              ++count;
+            }
+          outside = count ? sum / double(count) : 0.0;
+        }
+      }
+      // She must be in it where she was put (FILM_LAB 68: at 0.8 the picture model once painted the wall over her), and not still
+      // where she started (Step 16b): the mean change of light in each place against the first frame.
+      double her_change = 0.0, old_change = -1.0;
+      {
+        auto a = media::read_still(path, W, H);
+        if (a && a->width == W && a->height == H) {
+          double sum = 0.0, old_sum = 0.0;
+          size_t count = 0, old_count = 0;
+          for (size_t i = 0; i < size_t(W) * size_t(H); ++i) {
+            if (her_area[i] > 0.0f)
+              sum += std::abs(int(a->nv12[i]) - int(was[i])), ++count;
+            if (old_body[i])
+              old_sum += std::abs(int(a->nv12[i]) - int(was[i])), ++old_count;
           }
-        outside = count ? sum / double(count) : 0.0;
+          her_change = count ? sum / double(count) : 0.0;
+          if (check_old && old_count)
+            old_change = old_sum / double(old_count);
+        }
       }
-    }
-    // And she must be in it where she was put (FILM_LAB 68: at 0.8 the picture model once painted the wall over her).
-    double her_change = 0.0;
-    {
-      auto a = media::read_still(path, W, H);
-      if (a && a->width == W && a->height == H) {
-        std::vector<uint8_t> was(media::nv12_size(W, H));
-        media::bgrx_to_nv12(f.bgrx.data(), W, H, was.data());
-        double sum = 0.0;
-        size_t count = 0;
-        for (size_t i = 0; i < size_t(W) * size_t(H); ++i)
-          if (her_area[i] > 0.0f)
-            sum += std::abs(int(a->nv12[i]) - int(was[i])), ++count;
-        her_change = count ? sum / double(count) : 0.0;
+      one = {{"t", k["t"]}, {"seconds", k["seconds"]}, {"who", who}, {"behind", behind}, {"words", what}, {"path", path},
+             {"seed", made.value("seed", json())}, {"from", first}, {"layout", layout},
+             {"checks", {{"outside", r3(outside)}, {"found", r3(her.score)}, {"found_agree", r3(agree)}, {"scale", r3(her.scale)},
+                         {"box", {r3(o[0]), r3(o[1]), r3(o[2]), r3(o[3])}}}}};
+      if (lead)
+        one["lead"] = true;
+      one["checks"]["her_change"] = r3(her_change);
+      if (old_change >= 0.0)
+        one["checks"]["old_change"] = r3(old_change);
+      if (attempt > 0)
+        one["made_again"] = true;
+      const bool still_there = old_change >= 0.0 && old_change < still_limit;
+      if (still_there && attempt == 0)
+        continue; // once more, her old spot changed harder
+      if (her_change < 10.0) {
+        warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") does not show her where she was put: it is not used.");
+        one["dropped"] = true;
+        one["dropped_why"] = "she is not in it";
+      } else if (still_there) {
+        warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") still has her where she started: it would show her twice, "
+                           "and is not used.");
+        one["dropped"] = true;
+        one["dropped_why"] = "she would be there twice";
+      } else if (outside > limit) {
+        warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") changed the room around her (" + one_decimal(outside) +
+                           " steps of light on average): it is not used. The video is made without it.");
+        one["dropped"] = true;
+        one["dropped_why"] = "it changed the room";
       }
-    }
-    const double limit = params.value("keyframe_outside", 6.0);
-    json one = {{"t", k["t"]}, {"seconds", k["seconds"]}, {"who", who}, {"behind", behind}, {"words", what}, {"path", path},
-                {"seed", made.value("seed", json())}, {"from", first}, {"layout", layout},
-                {"checks", {{"outside", r3(outside)}, {"found", r3(her.score)}, {"found_agree", r3(agree)}, {"scale", r3(her.scale)},
-                            {"box", {r3(o[0]), r3(o[1]), r3(o[2]), r3(o[3])}}}}};
-    one["checks"]["her_change"] = r3(her_change);
-    if (her_change < 10.0) {
-      warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") does not show her where she was put: it is not used.");
-      one["dropped"] = true;
-    } else if (outside > limit) {
-      warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") changed the room around her (" + one_decimal(outside) +
-                         " steps of light on average): it is not used. The video is made without it.");
-      one["dropped"] = true;
+      break;
     }
     out.push_back(std::move(one));
   }
@@ -1839,7 +1891,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   job->detail = frames.empty() ? "Starting the videos" : "Making the first frame of " + frames.front().name;
   jobs[job->id] = job;
   json shot_params = json::object();
-  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words", "keyframes", "keyframe_strength"})
+  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words", "keyframes", "keyframe_strength", "keyframe_lead"})
     if (params.contains(key))
       shot_params[key] = params[key];
   shot_params["model"] = model;

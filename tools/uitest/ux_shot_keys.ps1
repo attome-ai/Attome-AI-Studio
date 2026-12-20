@@ -1,6 +1,6 @@
-# UI test: keyframes of a walk behind a thing (docs/plans/world-and-3d-workspace.md, Step 15d).
+# UI test: keyframes of a walk behind a thing (docs/plans/world-and-3d-workspace.md, Steps 15d and 16d).
 #  - Shot: a shot where Mara walks behind the table offers "Show the video the moment behind the thing" (off)
-#  - ticked: "Make the keyframe" makes the picture from the first frame; it is shown with its time and words
+#  - ticked: "Make the keyframe" makes the pictures from the first frame (one on the way, one behind); shown with their times and words
 #  - the room's floor reaches the camera in the guides of a room shot
 # Mock engine, virtual input only. Needs a build. Exit code 0 = pass.
 #   .\tools\uitest\ux_shot_keys.ps1
@@ -49,18 +49,19 @@ try {
     'expect @button:shot_make_keyframe'
     'click @button:shot_make_keyframe', 'wait 5000'
     'expect @shot_keyframe'
+    'expect @shot_keyframe_lead'                         # the lead-in, marked "on the way"
     "shot $work\keyframe.jpg"
   )
   $failed = $run.Errors
   if (-not $failed -and $run.ExitCode -ne 0) { $failed = "the editor ended with code $($run.ExitCode) before the script finished" }
   if (-not $failed) {
     $shot = (Invoke-Attome $run --json call shot.get (Write-Params 'get' @{ project = $proj; shot = 'Round' }) | ConvertFrom-Json).result
-    if (-not $shot.keyframes -or $shot.keyframes.Count -ne 1) { $failed = "the shot keeps no keyframe: $($shot | ConvertTo-Json -Compress -Depth 4)" }
+    if (-not $shot.keyframes -or $shot.keyframes.Count -ne 2) { $failed = "the shot does not keep two keyframes: $($shot | ConvertTo-Json -Compress -Depth 4)" }
     elseif (-not (Test-Path $shot.keyframes[0].path)) { $failed = "the keyframe's file is missing: $($shot.keyframes[0].path)" }
   }
   Stop-Daemon $run
 } finally { Remove-Item Env:\ATTOME_MOCK_ENGINE -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "FAIL: $failed" -ForegroundColor Red; exit 1 }
-Write-Host "PASS: the keyframe offer, off by default, the keyframe made and shown (captures in $work)" -ForegroundColor Green
+Write-Host "PASS: the keyframe offer, off by default, the keyframes (on the way and behind) made and shown (captures in $work)" -ForegroundColor Green
 exit 0

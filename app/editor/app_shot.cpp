@@ -471,10 +471,12 @@ void App::draw_shot_video(const json &scene, const json &shot) {
         const json &k = kept[i];
         ImGui::PushTextWrapPos(0.0f);
         char at[64];
-        std::snprintf(at, sizeof at, "At %.1f s: ", k.value("seconds", 0.0));
+        std::snprintf(at, sizeof at, k.value("lead", false) ? "On the way, at %.1f s: " : "At %.1f s: ", k.value("seconds", 0.0));
         ImGui::TextColored(hexv(look::fg3), "%s%s", at, k.value("words", std::string()).c_str());
-        if (k.value("dropped", false))
-          ImGui::TextColored(hexv(look::accent2), "Not used: it changed the room, or does not show her.");
+        if (k.value("lead", false))
+          ui_mark("shot_keyframe_lead");
+        if (k.value("dropped", false)) // why (Step 16b): it changed the room, she is not in it, or she would be there twice
+          ImGui::TextColored(hexv(look::accent2), "Not used: %s.", k.value("dropped_why", std::string("it changed the room, or does not show her")).c_str());
         ImGui::PopTextWrapPos();
         ImGui::PushID(int(i));
         ImGui::BeginGroup();

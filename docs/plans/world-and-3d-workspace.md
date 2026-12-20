@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; Step 14 (a first frame that keeps the room) built 2026-12-17, FILM_LAB 67: floor lines and shadows in the guide paint the grey in 12 of 12 first frames (4 of 12 without), a strength per area invents (off by default); Step 15 (keyframes for a walk behind a thing, a room that reaches the camera) built 2026-12-20, FILM_LAB 68: a keyframe gets her behind the table in 4 of 5 but 2 of them faulty (off by default), the room floor to the camera paints the front as floor in 4 of 4; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; Step 14 (a first frame that keeps the room) built 2026-12-17, FILM_LAB 67: floor lines and shadows in the guide paint the grey in 12 of 12 first frames (4 of 12 without), a strength per area invents (off by default); Step 15 (keyframes for a walk behind a thing, a room that reaches the camera) built 2026-12-20, FILM_LAB 68: a keyframe gets her behind the table in 4 of 5 but 2 of them faulty (off by default), the room floor to the camera paints the front as floor in 4 of 4; Step 16 (keyframes that do not jump: a lead-in, the old-spot check, none when she starts beyond the thing) built 2026-12-20, FILM_LAB 69: the lead-in stopped the jump and the double in one room, but a sofa walk was faulty 3 of 3, so keyframes stay off; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -1357,6 +1357,84 @@ The lab (FILM_LAB 68) kept the room's floor (15c) and turned the keyframes into 
 - Next for this: a keyframe that does not jump (the video model stood her still until the keyframe once): two keyframes along the walk,
   or the walk's start already moving; her old spot cleared for sure (a person check on the keyframe); walks that start behind the thing
   may not need one (Around).
+
+## Step 16: keyframes that do not jump (designed and built 2026-12-20)
+
+Step 15's lab (FILM_LAB 68) found that a keyframe gets her behind the table (4 of 5 with one, 0 of 3 without), but 2 of those 4
+videos went wrong, so keyframes stayed off. The faults, and what each points to:
+- **She stood still, then jumped behind the table** (Round seed 8). The video model sees two pictures, the first frame and the
+  keyframe at 2.7 s, both of her standing, and only words for the walk between: it held her and moved her at the last frame. One far
+  picture is a target, not a walk.
+- **Two of her** (Round seed 4, the first matcher). Her old spot was not cleared in the keyframe, so the video kept the first frame's
+  Mara and added a second. The new matcher placed her right in the runs after, but nothing checks the keyframe for it.
+- **Around** (the walk starts behind the table and goes round it): followed without a keyframe; with one she stopped at the table's
+  end. A keyframe there did harm.
+
+There are no new models and no downloads. `MiniMaxH3AddGuide` takes a picture and a frame (no strength), any number of them.
+
+### 16a: the walk shown, not only its end (engine)
+- A keyframe time now brings a **lead-in**: one more keyframe halfway between the start of her walk in the shot and the behind
+  time, when that gap is 1.5 s or more (each made like 15a, from the first frame, her guide figure at that time). The video model then
+  sees her already moving by the halfway point. At most 3 keyframes in a shot (two behind times and one lead-in, or one behind time,
+  its lead-in, and nothing more).
+- Her figure in a keyframe is the guide's at that time, which is already mid-stride (Step 10's walk). Its words say it:
+  "Mara, walking, is behind the table, half hidden by it" / "Mara, walking towards the table".
+- `keyframes` keeps "off", "auto" and seconds; a new `keyframe_lead` true (default) / false, so the lab can compare.
+
+### 16b: her old spot cleared for sure (engine)
+- A new check on each keyframe, `still_there`: look for her first-frame self (her box from the first frame, by 15a's light and edge
+  search) in the keyframe, near where she stood. Found there with both ways agreeing and a score at least 0.8 of the first frame's
+  own: she is still there. The keyframe is made once more with her old spot changed at 0.75 instead of 0.5 (the next seed); if she is
+  still there, it is dropped with "Mara is still where she started in the keyframe: it would show her twice".
+- The lead-in is checked the same way. A lead-in whose old spot overlaps her new place (a short walk) skips the check.
+
+### 16c: no keyframe where none is needed (engine)
+- `keyframe_times` gives no time for a person who is already behind the thing at the shot's start (farther from the camera than it
+  and in line with it, the same test as 15a at t = 0): the first frame shows her there, as Around did. The answer says why, once:
+  "Mara starts behind the table: no keyframe".
+
+### 16d: the editor
+The Shot panel lists every keyframe (the lead-in marked "on the way"), with "Not used" and the reason when one is dropped (changed
+the room, she is not in it, she would be there twice). Nothing new to click.
+
+### 16e: the lab (ComfyUI, no download)
+In lab-15e's project, Singularity V1 at 0.45 MP as in 68. (1) Round, seeds 3, 4, 5, 7, 8 with the lead-in (68's runs without it are
+the control): does she go behind, does she walk all the way (no standing and jumping), is she there once. (2) The lead-in alone off
+(keyframe_lead false) on the two seeds that jumped or doubled, made again with 16b's check. (3) Around: no keyframe now (16c), seeds 3
+and 4. (4) One more walk behind a different thing (a sofa or a counter, a person crossing left to right), 3 seeds with and 3 without,
+so the result is not only one table. FILM_LAB row 69.
+**The rule for the default:** keyframes become "auto" by default only if, with them, she goes behind in 6 or more of 8 videos and no
+more than 1 of 8 has a fault (a jump, a double, the room changed). Otherwise they stay off, the numbers written down. What holds goes
+into the skill `film` as an option ("choose per shot"), not a rule, until it is solid.
+
+### 16f: tests
+[world]: the lead-in (a long walk: 2 keyframes, the first halfway, both on the clip in time order; a short one: 1; keyframe_lead false:
+1; never more than 3); 16c (a walk that starts behind: no time, and the answer's reason); 16b on the mock (a keyframe where she is still
+there, made by a mock image that gives the start picture back with her old spot unchanged, is made once more and then dropped, with
+the warning). UI: ux_shot_keys.ps1 sees two keyframes, one marked "on the way".
+
+### As built (2026-12-20)
+The lab (FILM_LAB 69) did not meet the rule for the default: keyframes stay off ("auto" opts in), now with the lead-in.
+- 16a as designed: `keyframe_times(scene, shot, cast, seconds, lead = true, notes)`; the lead-in halfway from the first moment her
+  walk moves in the shot to the first time behind, when that is 1.5 s or more and the lead-in falls 1 s or more into the shot; "lead":
+  true, words "Mara, walking towards the table."; the behind words say "walking" when she moves then. `keyframe_lead` (default true)
+  on shot.generate and scene.generate; seconds given make no lead-in.
+- 16b changed from the design: not a search for her old self (Step 15 found searching unsure), but her old body itself: the first
+  frame's guide mask carried by her own match into the frame, less what her new place covers; the mean change of light there against
+  the first frame (`checks.old_change`). Under `keyframe_still` (10): made once more with the next seed and her old spot at 0.75; still
+  under: not used, "dropped_why": "she would be there twice". Skipped when her new place covers 70 % of the old one. Every dropped
+  keyframe now has a `dropped_why`.
+- 16c changed from the design: the test is not "in line with the thing at the start" but "on its far side and within 2 m of it at the
+  start" (Around starts beside the table, not in line with it, but already beyond it). A note in the warnings: "Mara starts behind the
+  table: no keyframe."
+- 16d: "On the way, at 1.3 s: ..." for the lead-in, "Not used: <why>." for a dropped one.
+- 16e (FILM_LAB 69): the lead-in took away 68's jump and double on the same first frames (2 of 2); Round with it 3 of 3 behind and
+  clean; but a sofa walk 3 of 3 behind and all three faulty (a ghost, a cut, a late jump). With keyframes 6 of 6 behind, 3 faulty;
+  without 1 of 5. The old-spot check never fired (the double of 68 and of seed 4 here was the video's, not the keyframe's).
+- 16f: [world] "keyframes that do not jump" (36 checks); the Step 15 test asks without the lead-in; ux_shot_keys.ps1 sees the
+  lead-in. Whole engine suite and all UI tests pass.
+- Next for this: the late jump (a walk that starts at once wants its first picture earlier: a lead-in at about 1 s, or one every 1.5 s
+  along the walk); the cut to another room (a check on the video, not on the keyframe: frames that stop looking like the first frame).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

@@ -1544,24 +1544,24 @@ TEST_CASE("world: keyframes of a walk behind a thing, and a room that reaches th
                  {{"plc_table", {{"entry", "chr_table"}, {"position", {0, 0, 0}}}},
                   {"plc_mara", {{"entry", "chr_mara"}, {"position", {-2.6, 0, -0.2}},
                                 {"end", {{"position", {2.6, 0, 1.1}}, {"via", {{-1.2, 0, 1.0}, {1.2, 0, 1.0}}}}}}}}}};
-  json times = atm::gen::keyframe_times(scene, camera, cast, 6.0);
+  json times = atm::gen::keyframe_times(scene, camera, cast, 6.0, false);
   REQUIRE(times.size() == 1);
   CHECK(times[0]["who"] == "plc_mara");
   CHECK(times[0]["behind"] == "plc_table");
   CHECK(times[0]["t"].get<double>() > 0.3);
   CHECK(times[0]["t"].get<double>() < 0.7);
   CHECK(times[0]["seconds"].get<double>() >= 1.0);
-  CHECK(times[0]["words"] == "Mara is behind the table, half hidden by it.");
-  CHECK(atm::gen::keyframe_times(scene, camera, cast, 1.5).empty()); // no time outside the first and last second
+  CHECK(times[0]["words"] == "Mara, walking, is behind the table, half hidden by it.");
+  CHECK(atm::gen::keyframe_times(scene, camera, cast, 1.5, false).empty()); // no time outside the first and last second
   json in_front = scene;
   in_front["placements"]["plc_mara"]["end"] = {{"position", {2.6, 0, -1.5}}};
   in_front["placements"]["plc_mara"]["position"] = {-2.6, 0, -1.5};
-  CHECK(atm::gen::keyframe_times(in_front, camera, cast, 6.0).empty());
+  CHECK(atm::gen::keyframe_times(in_front, camera, cast, 6.0, false).empty());
   json three = scene; // behind three tables in a row: the two most hidden, in time order
   three["placements"]["plc_t2"] = {{"entry", "chr_table"}, {"position", {-2.2, 0, 0}}};
   three["placements"]["plc_t3"] = {{"entry", "chr_table"}, {"position", {2.2, 0, 0}}};
   three["placements"]["plc_mara"] = {{"entry", "chr_mara"}, {"position", {-4.5, 0, 1.0}}, {"end", {{"position", {4.5, 0, 1.0}}}}};
-  times = atm::gen::keyframe_times(three, camera, cast, 10.0);
+  times = atm::gen::keyframe_times(three, camera, cast, 10.0, false);
   REQUIRE(times.size() == 2);
   CHECK(times[0]["t"].get<double>() < times[1]["t"].get<double>());
 
@@ -1599,7 +1599,7 @@ TEST_CASE("world: keyframes of a walk behind a thing, and a room that reaches th
   REQUIRE(drawn);
 
   // Off by default: none made.
-  const json base = {{"project", project}, {"shot", "Round"}, {"run", false}, {"model", "attome-mock"}, {"retries", 0}};
+  const json base = {{"project", project}, {"shot", "Round"}, {"run", false}, {"model", "attome-mock"}, {"retries", 0}, {"keyframe_lead", false}};
   json p = base;
   json made = ok(e, "shot.generate", p);
   CHECK(!made.contains("keyframes"));
@@ -1674,6 +1674,94 @@ TEST_CASE("world: keyframes of a walk behind a thing, and a room that reaches th
   for (const json &warn : street.value("warnings", json::array()))
     bottom_said = bottom_said || warn.get<std::string>().find("bare ground in front of Street") != std::string::npos;
   CHECK(bottom_said);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("world: keyframes that do not jump: the lead-in, none when she starts behind, her old spot checked (Step 16)", "[world][gpu][gen]") {
+  const json cast = {{"chr_mara", {{"name", "Mara"}, {"kind", "character"}}},
+                     {"chr_table", {{"name", "Table"}, {"kind", "prop"}, {"stand_in", {{"shape", "table"}, {"size_m", {1.4, 0.75, 0.8}}}}}}};
+  const json camera = {{"camera", {{"position", {0, 1.6, -6}}, {"target", {0, 1.0, 0.5}}, {"lens_mm", 28}}}};
+  const json scene = {{"placements",
+                       {{"plc_table", {{"entry", "chr_table"}, {"position", {0, 0, 0}}}},
+                        {"plc_mara", {{"entry", "chr_mara"}, {"position", {-2.6, 0, -0.2}},
+                                      {"end", {{"position", {2.6, 0, 1.1}}, {"via", {{-1.2, 0, 1.0}, {1.2, 0, 1.0}}}}}}}}}};
+  // The lead-in: halfway from the start of her walk to the moment behind.
+  json times = atm::gen::keyframe_times(scene, camera, cast, 6.0);
+  REQUIRE(times.size() == 2);
+  CHECK(times[0].value("lead", false));
+  CHECK(times[0]["words"] == "Mara, walking towards the table.");
+  CHECK(!times[1].value("lead", false));
+  CHECK(std::abs(times[0]["t"].get<double>() - times[1]["t"].get<double>() / 2.0) < 0.03);
+  CHECK(atm::gen::keyframe_times(scene, camera, cast, 6.0, false).size() == 1);
+  CHECK(atm::gen::keyframe_times(scene, camera, cast, 3.0).size() == 1); // 1.3 s to get there: no lead-in
+  json three = scene; // two behind and a lead-in at most
+  three["placements"]["plc_t2"] = {{"entry", "chr_table"}, {"position", {-2.2, 0, 0}}};
+  three["placements"]["plc_t3"] = {{"entry", "chr_table"}, {"position", {2.2, 0, 0}}};
+  three["placements"]["plc_mara"] = {{"entry", "chr_mara"}, {"position", {-4.5, 0, 1.0}}, {"end", {{"position", {4.5, 0, 1.0}}}}};
+  CHECK(atm::gen::keyframe_times(three, camera, cast, 10.0).size() <= 3);
+  // Starting behind the table and going round it: none, and why.
+  json around = scene;
+  around["placements"]["plc_mara"] = {{"entry", "chr_mara"}, {"position", {-1.6, 0, 1.0}},
+                                      {"end", {{"position", {1.6, 0, -1.6}}, {"via", {{1.2, 0, 1.0}, {1.3, 0, -0.6}}}}}};
+  std::vector<std::string> notes;
+  CHECK(atm::gen::keyframe_times(around, camera, cast, 6.0, true, &notes).empty());
+  REQUIRE(notes.size() == 1);
+  CHECK(notes[0] == "Mara starts behind the table: no keyframe.");
+
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-keys16");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mara"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Table"}, {"kind", "prop"}, {"description", "a wooden table"}});
+  ok(e, "character.update", {{"project", project}, {"character", "Table"}, {"stand_in", {{"shape", "table"}, {"size_m", {1.4, 0.75, 0.8}}}}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Round"}, {"place", json::array({{{"entry", "Table"}, {"position", {0, 0, 0}}}})}});
+  ok(e, "scene.update", {{"project", project}, {"scene", "Round"},
+                         {"place", json::array({{{"entry", "Mara"}, {"position", {-2.6, 0, -0.2}}, {"turn", 90},
+                                                 {"end", {{"position", {2.6, 0, 1.1}}, {"via", {{-1.2, 0, 1.0}, {1.2, 0, 1.0}}}}}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Round"}, {"name", "Round"}, {"prompt", "A kitchen."}, {"camera", camera["camera"]}});
+  auto drawn = e.call("shot.render", {{"project", project}, {"shot", "Round"}});
+  if (!drawn && drawn.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("No graphics card that draws here: the keyframes are not checked.");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    return;
+  }
+  REQUIRE(drawn);
+  json p = {{"project", project}, {"shot", "Round"}, {"run", false}, {"model", "attome-mock"}, {"retries", 0}, {"keyframes", "auto"}};
+  json made = ok(e, "shot.generate", p);
+  REQUIRE(made["keyframes"].size() == 2);
+  CHECK(made["keyframes"][0].value("lead", false));
+  CHECK(made["keyframes"][0]["checks"].contains("old_change")); // her old spot looked at
+  for (const json &k : made["keyframes"]) {
+    CHECK(!k.value("dropped", false));
+    CHECK(!k.value("made_again", false)); // the start picture's old spot is filled: she is gone from it
+  }
+  json clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"]["media_ref"]["inputs"];
+  REQUIRE(clip["keyframe_at"].size() == 2);
+  CHECK(clip["keyframe_at"][0].get<double>() < clip["keyframe_at"][1].get<double>());
+  // Still there (here: any likeness counts): made once more with the next seed, then not used, and said.
+  p["keyframe_still"] = 1000.0;
+  p["new_keyframes"] = true;
+  made = ok(e, "shot.generate", p);
+  for (const json &k : made["keyframes"])
+    if (k["checks"].contains("old_change")) {
+      CHECK(k.value("made_again", false));
+      CHECK(k["dropped_why"] == "she would be there twice");
+    }
+  bool said = false;
+  for (const json &warn : made.value("warnings", json::array()))
+    said = said || warn.get<std::string>().find("would show her twice") != std::string::npos;
+  CHECK(said);
   std::error_code ec;
   fs::remove_all(dir, ec);
 }
