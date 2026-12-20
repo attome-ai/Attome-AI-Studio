@@ -823,6 +823,27 @@ Result<json> Engine::Impl::gen_create_clip(const json &params) {
         return fail(ErrorCode::InvalidArgument, "G_SETTING", "Every reference must be the path of a picture file.", {}, "Pass paths of PNG or JPEG files.");
     inputs["references"] = refs;
   }
+  // Pictures inside the clip (World Step 15): [{path, at: seconds into the clip}], each anchored at its frame.
+  if (params.contains("keyframes")) {
+    const json &keys = params["keyframes"];
+    if (!keys.is_array())
+      return bad_param("keyframes", "must be a list of {path, at}: a picture file and the seconds into the clip it shows");
+    if (!keys.empty() && (!face.contains("keyframes") || !face.contains("keyframe_at") || (decl && !decl->takes("keyframes"))))
+      return fail(ErrorCode::InvalidArgument, "G_SETTING", "This model or workflow cannot be shown pictures inside the clip.", {},
+                  "Pick a model that lists keyframes in its inputs (MiniMax H3), or leave keyframes out.");
+    json paths = json::array(), at = json::array();
+    for (const json &k : keys) {
+      if (!k.is_object() || !k.value("path", json()).is_string() || !fs::is_regular_file(to_path(k["path"].get<std::string>())) ||
+          !k.value("at", json()).is_number() || k["at"].get<double>() <= 0.0)
+        return bad_param("keyframes", "must each be {path, at}: a picture file that exists and the seconds into the clip (over 0)");
+      paths.push_back(k["path"]);
+      at.push_back(k["at"]);
+    }
+    if (!paths.empty()) {
+      inputs["keyframes"] = std::move(paths);
+      inputs["keyframe_at"] = std::move(at);
+    }
+  }
   // Entries of the cast the shot shows: each becomes a Character node whose pictures feed the model's references. One of them
   // Each that has a voice sample gives it (or only those in voices), unless the clip was given a voice file of its own.
   if (params.contains("characters")) {

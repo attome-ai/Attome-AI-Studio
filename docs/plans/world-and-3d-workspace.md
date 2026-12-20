@@ -1,6 +1,6 @@
 # Plan: World workspace, cast 3D models and a 3D viewport
 
-Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; Step 14 (a first frame that keeps the room) built 2026-12-17, FILM_LAB 67: floor lines and shadows in the guide paint the grey in 12 of 12 first frames (4 of 12 without), a strength per area invents (off by default); the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
+Status: Step 1 built and committed 2026-12-14; Step 2 (2a a 3D model on a cast entry, 2b 3D drawing off screen in atm_gpu, 2c the World viewport) built and committed 2026-12-14; Step 3a (scenes and shots as data, their Tools) built and committed 2026-12-14; 3b (blocking a scene in World) built and committed 2026-12-14; 3c (the Shot workspace) built 2026-12-14; Step 4 approved; 4a (shot.render, Draw the guides) built 2026-12-14; 4b (gen.image from a picture) built 2026-12-14; 4c (Generate this shot) built 2026-12-14; 4d (the proof with ComfyUI) run 2026-12-14: layout and facing hold. 4e built 2026-12-14. Step 5 (stand-ins) approved; 5a (colours per part) built and 5b (the lab) run 2026-12-14: go for 5c, the pose goes into the words; 5c-5e built 2026-12-15 (the pose is said first in the prompt, the seat named). Step 6 (the Agent panel, Claude Code as the first backend) built 2026-12-15. Step 7 (stand-ins for props and places) built 2026-12-15; the lab (experiment 60): a bench stand-in gives the seat (side 8 of 8, wide 3 of 4). Step 8 (scene.generate, the cuts, Generate the scene) built 2026-12-15; the lab (experiment 61): a three-shot scene from stand-ins cuts together. Step 9 (camera moves in a shot) built 2026-12-15; the lab (experiment 62): push in and arc said in words work, a crane does not, an end picture made apart makes the video morph (off by default). Step 10 (people who move in a shot) built 2026-12-15; the lab (experiment 63): walks planned in 3D are done as planned (6 of 6), and a scene split over two shots continues the walk across the cut. Step 11 (people who talk) built 2026-12-15; Step 12 (a camera that follows someone) built 2026-12-16, FILM_LAB 65: followed as planned in 10 of 10; Step 13 (paths and things) built 2026-12-16, FILM_LAB 66: picks up 3 of 3, hands over 2 of 2, puts down 1 of 3, behind the table 0 of 2; Step 14 (a first frame that keeps the room) built 2026-12-17, FILM_LAB 67: floor lines and shadows in the guide paint the grey in 12 of 12 first frames (4 of 12 without), a strength per area invents (off by default); Step 15 (keyframes for a walk behind a thing, a room that reaches the camera) built 2026-12-20, FILM_LAB 68: a keyframe gets her behind the table in 4 of 5 but 2 of them faulty (off by default), the room floor to the camera paints the front as floor in 4 of 4; the lab (experiment 64): lines planned in 3D are said word for word by the right person (10 of 10 lines, 4 of 4 mouths in a shot and its reverse), and a reverse across the line swaps who is left and right.
 
 ## The idea
 
@@ -1234,6 +1234,129 @@ so it is built but off by default.
 - Next for this: a path behind or round a thing in the words is not followed (66, 67): split such a walk over two shots, or a point
   of view that shows the way (from behind her); a room's stand-in must reach the camera (RoundRoom: the bare ground in front became a
   counter).
+
+## Step 15: going behind things, and a room that reaches the camera (designed and built 2026-12-20)
+
+Two things Step 14's lab left. (1) A walk behind a thing is planned in 3D and said in the words ("walks behind the table"), and the
+first frame now has room behind the table, yet the video model walks her in front of it, 0 of 4 (66, 67). Words alone do not carry
+"behind": the video model needs to see her there. (2) A room's stand-in that stops before the camera leaves bare ground at the
+bottom of the frame, and the first frame fills it with whatever it likes (RoundRoom: a counter, a sink).
+
+What is there to use, without a download: the video model can be given pictures at other frames than the first (`MiniMaxH3AddGuide`'s
+`frame_idx`; Step 9 already puts an end picture at -1 in the reference workflow). Step 9's lab found an end picture made apart (its own gen.image from the end
+guide) makes the video morph: it is a second, different room. Step 14a gave gen.image a strength per pixel. Together: a picture of
+the moment she is behind the table, made **from the first frame** and changed only where she was and where she is now, is the same
+room with her moved: a keyframe, not a second room.
+
+### 15a: a keyframe made from the first frame (engine)
+- `gen::keyframe_times(scene, shot)`: the moments worth showing the video model: for each piece of a path that the words say goes
+  behind or round a thing (Step 13's `by`), the time the person is farthest behind it (the most of her hidden by it, from the guide's
+  IDs); at most 2 per shot, and none in the first or last second (the first frame and the end hold those).
+- A keyframe is made from three pictures the engine already has: the first frame (made), the colour guide at that time (shot.render
+  `at`), its IDs. The start picture is the first frame with the guide's colour of the person pasted where she is visible at that time
+  (so the table's edge cuts her), and where she was at the start filled from the guide at that time (the floor and what is behind
+  her). The strength map (14a, now used for this): 0 everywhere but her box then and her box at the start, grown and softened (the
+  base strength there, the things' 0.65). gen.image with the first frame's seed and words ("…, half hidden behind the table").
+- The keyframe is checked like a first frame (14c) against the guide at its time, and one more check: outside the two boxes it must
+  be the first frame (a mean difference under a small threshold), or it is a new room and is dropped with a warning.
+
+### 15b: the video with keyframes (shot.generate, scene.generate)
+- `keyframes`: "auto" (default: the times of 15a, when the words have a behind or round), "off", or a list of times in seconds. Each
+  made keyframe goes to the video model as a guide at its frame (`frame_idx` = time × fps, rounded to the model's step), with the
+  first frame at 0 as now. Kept on the shot (`keyframes: [{t, path, seed, checks}]`), reused like the first frame while the guides
+  and words have not changed; Keep every version.
+- The video model's declaration says if it takes guides inside the clip. Today the engine's reference workflow puts its pictures in
+  with `MiniMaxH3AddGuide` (a frame index), and its image-to-video workflow gives `MiniMaxH3ImageToVideo` a start and an end only: the
+  first thing built is a check that an AddGuide after the image-to-video conditioning works in ComfyUI (one short clip); if not,
+  keyframes are for the reference workflow only. A model that cannot take them gets none and a warning "This video model cannot be
+  shown the moment behind the table: …".
+- The words stay as they are. The answer lists the keyframes; the Shot panel too.
+
+### 15c: a room that reaches the camera (shot.render)
+- When the scene's set is a room (its stand-in has walls) and the camera stands outside its floor, the bare ground in the frame
+  nearer than the room's floor edge is drawn as the room's floor (its colour, the 14b lines and shadows), so the floor reaches the
+  bottom of the frame. Only for rooms: a road or a field ends where it ends. In areas.png it counts as floor.
+- Where bare ground is still seen under a place (a place without walls, or ground beyond a door), and it is more than 10 % of the
+  frame's bottom third: "The bottom of this shot (N %) is bare ground in front of Kitchen: the first frame will put something there."
+  (in the answer and shot.generate's warnings, as 14b's note).
+
+### 15d: the editor
+The Shot panel: under the first frame, the keyframes as small pictures with their time ("at 2.5 s: behind the table"), each with
+its check lines and "Make it again"; a check box "Show the moment behind the table" (keyframes auto/off). The guides' note for 15c.
+
+### 15e: the lab (ComfyUI, no download)
+In lab-14e's project: (1) Round, seeds 3 and 4 (67: in front 2 of 2): with the keyframe against without; does she go behind the table,
+does the room hold (no morph, the table where it was), are the keyframes themselves right (her half hidden, the rest the first frame);
+then 2 more seeds of the best way. (2) The keyframe's strength in her boxes (0.65 / 0.8). (3) A round-the-table path (not behind),
+one pair, to see if a keyframe also helps "round". (4) RoundRoom with 15c against 67's: 4 first frames each; is the front floor now
+floor. FILM_LAB row 68; what holds goes into the skill `film` as an option until it is solid. If keyframes make it morph as Step 9's
+end picture did, the step keeps 15c, and 15a-b stay off by default with the lab's numbers written down.
+
+### 15f: tests
+[world]: keyframe_times (behind: one time, at the most hidden; a straight walk: none; not in the first or last second; at most 2);
+the keyframe's start picture (her pixels where the guide has her, the first frame elsewhere) and map (zero outside the boxes) on the
+mock; the "new room" check dropping a keyframe that differs everywhere; shot.generate passing the guide's frame index to the mock
+video engine; reuse while nothing changed; "off" makes none; a model without inside guides warns. 15c: the room's floor reaching the
+camera (the bottom rows floor-coloured, with lines), a road not extended, the bare-ground note. UI: ux_shot_room.ps1 gains the
+keyframe picture and the check box.
+
+Not in this step: keyframes for other actions (a hand-over, a sit), a depth model (a download), the end frame (still off).
+
+### The first test (2026-12-20, attome-bench/results/lab-15e-keyframes)
+- A picture at a middle frame works with the image-to-video workflow: ComfyUI's `MiniMaxH3ImageToVideo` keeps its first and last
+  pictures as the same `minimax_keyframes` list that `MiniMaxH3AddGuide` adds to, so an AddGuide after it is one more picture.
+- Round, seed 3, the first frame of 67 (she walked in front there): a keyframe made by hand from that first frame at the middle of
+  the shot (frame 60 of 124) and the same words. **She walks behind the table**, half hidden from frame 52 to 68, then to the door;
+  the room holds, no morph. One clip (sheet_r3_key60.jpg; 67's video_Round_3.jpg for the same first frame without it).
+- Two things the design did not foresee, from making the keyframe (look1.jpg, look_kf2_r3.jpg, look_kf3_r3.jpg):
+  (1) **The first frame does not keep the guide's sizes**: in this one the table is drawn 1.75 times the guide's width and she 1.17
+  times. Her figure pasted where the guide has her stands on the table's front, at a child's size. She has to be placed to the first
+  frame's table, not to the guide's: the engine must first find where the thing she goes behind, and she herself at the start, are
+  in the first frame (15a needs this step; see below). In the test I placed her by eye.
+  (2) **Her old spot**: the guide's grey pasted there and changed at 0.9 became a shelf with a head on it, at 0.8 a floor lamp. Filled
+  across from the frame on both sides of a wide box, row by row, and changed at 0.5, it became wall and floor again (the window's
+  edge a little smeared, and the smear stays in the video).
+- So 15a gains: **finding things in the first frame** (no model): for the thing and for the person at the start, a search over scale
+  (0.6 to 2) and shift (up to a fifth of the frame) for the best match between the guide's edges inside the thing's mask and the
+  frame's edges; from the thing's match, where her feet go behind it; from her own match, her size. When either match is weak, no
+  keyframe and a warning. And the old spot is filled across from the frame and changed at 0.5, not pasted from the guide.
+
+### As built (2026-12-20)
+The lab (FILM_LAB 68) kept the room's floor (15c) and turned the keyframes into a trial: built, **off by default**.
+- 15a: `gen::keyframe_times(scene, shot, cast, seconds)` as designed (a person who walks, farther from the camera than a prop 40 cm high
+  or more and in line with it; the most hidden time of each stretch, not in the first or last second, at most 2). The keyframe: her place
+  and size in the first frame **from her own match, not the thing's**: the design's search over scale and shift, on a box 15 % larger
+  than hers, by her light (0.59 to 2, twelve steps a doubling), trusted only when a search by her softened edges finds her in the same
+  place (the boxes overlap 60 %: `keyframe_agree`). Finding the table failed (2 of 8 frames right by any way; two ways agreed on the
+  same wrong box in 4), so the table is not looked for: she is pasted where her guide figure is visible, and where the guide's table
+  hides her the first frame (and its own table) stays. Her old spot filled across from the frame, changed at 0.5; her place at
+  `keyframe_strength` (0.65). Checks: outside what may change, a mean light difference from the first frame under 6 (`outside`), and
+  she must be there (`her_change` 10 or more; at 0.8 the model once painted the wall over her); else not used, with a warning. Files
+  beside the keyframe: `_start.png`, `_strength.png`. Kept on the shot (`keyframes: [{t, seconds, who, behind, words, path, seed, from,
+  layout, checks, dropped?}]`), reused while the first frame, layout and times are the same (`new_keyframes` to make them again).
+- 15b: `keyframes`: "off" (default), "auto", or seconds. A clip input `keyframes` (pictures) with `keyframe_at` (seconds), on the
+  Shot workflow of a model that accepts keyframes (the four MiniMax H3 entries and the mock); ComfyUI: one `MiniMaxH3AddGuide` a
+  picture after either way's conditioning (the one-clip test: `MiniMaxH3ImageToVideo` keeps its pictures in the same list). gen.create_clip
+  takes `keyframes: [{path, at}]`. A clip made before (its workflow without the inputs): a warning to make a new clip. scene.generate
+  passes keyframes and keyframe_strength on. The words stay as they are.
+- 15c as designed: a room's stand-in (shape room, a placement or the set) in front of a camera outside its floor: the bare ground in
+  front of it is drawn in the room floor's colour as drawn (its lines on it) and counts as the room (areas, mask); `room_reaches_camera`
+  in shot.render's answer. Ground still bare in the lowest third of the frame (over 10 %) with a place drawn: "The bottom of this shot
+  (N %) is bare ground in front of Street ...".
+- 15d: the Shot panel's "2. The video" shows, for a shot where someone walks behind a thing, "Show the video the moment behind the
+  thing" (off), and ticked: each keyframe (its time and words, the picture, "Not used" when dropped) and "Make the keyframe" /
+  "Another keyframe" (shot.generate with keyframes, new_keyframes, run false); "Make the video" passes keyframes auto when ticked.
+  shot.get answers keyframes.
+- 15e (FILM_LAB 68): by hand 1 of 1 behind, smooth; the engine's: behind in 4 of 5 videos with a keyframe (0 of 3 without) but 2 of
+  the 4 faulty (her twice; she stood and then jumped); Around (from behind the table round its side) followed without a keyframe and
+  stopped short with one; the room's floor to the camera: the front painted as floor in 4 of 4 (67: 0 of 4).
+- 15f: [world] "keyframes of a walk behind a thing, and a room that reaches the camera" (71 checks: keyframe_times, off by default,
+  auto on the mock with its files, map and clip inputs, reuse, the dropped one and the clip losing its inputs, given seconds, bad
+  values, gen.create_clip, the room's floor, a street not extended and its note). `ux_shot_keys.ps1`. All 135 UI tests and the whole
+  engine suite pass.
+- Next for this: a keyframe that does not jump (the video model stood her still until the keyframe once): two keyframes along the walk,
+  or the walk's start already moving; her old spot cleared for sure (a person check on the keyframe); walks that start behind the thing
+  may not need one (Around).
 
 ## Later
 - Option B of Step 6: a local model as a second backend for the Agent panel.

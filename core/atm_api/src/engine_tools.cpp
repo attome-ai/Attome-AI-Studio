@@ -634,6 +634,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
        "characters":{"type":"array","items":{"type":"string"},"description":"Names or IDs of entries of the project's cast (character.list) the shot shows: each becomes a Character node in the clip's workflow, its pictures feed the model's references and one of them gives the voice. Changing an entry later marks the clip to be made again. gen.dialogue_prompt returns this list for the subjects that name a character."},
        "voices":{"type":"array","items":{"type":"string"},"description":"With characters: the ones whose voice samples the speakers take (default: every one that has a sample). gen.dialogue_prompt returns this list."},
        "references":{"type":"array","items":{"type":"string"},"description":"Paths of picture files the model must reproduce as they are (for a model that lists references in its inputs: MiniMax H3 Singularity), cited in the prompt as <Image 1>, <Image 2> in this order (gen.dialogue_prompt writes that for subjects with image: true). Use it for a product, a face or a place that has to look like the picture."},
+       "keyframes":{"type":"array","items":{"type":"object"},"description":"[{path, at}]: pictures inside the clip, each shown to the model at its seconds (for a model that lists keyframes in its inputs: MiniMax H3)."},
        "track":{"type":"string"},"sequence":{"type":"string"},
        "with_audio":{"type":"boolean","description":"Default false: a video model's own guessed ambience (not every model has one) is left out of the mix, the same as with_audio on add_clip. true keeps it. The default is true for a scene with spoken lines of its own (a <d>...</d> tag in the prompt, or a voice): the model's sound is then the dialogue."}},"required":["project","prompt"]})",
      &Impl::gen_create_clip},
@@ -804,7 +805,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      "check who is in the shot and how big before generating. width and height: default the Sequence's frame. at: a point of the shot "
      "(start, end, or 0 to 1): its camera there and its people at that point of its span of the action; in guides/<shot>/end or at_<t*1000>. "
      "Floor lines a metre apart and shadows (floor_lines, shadows: default true) keep the room's depth in a first frame; areas.png "
-     "(dark: people and things, grey: floor, walls, white: sky); warnings: nothing behind the people.",
+     "(dark: people and things, grey: floor, walls, white: sky); warnings: nothing behind the people. A room's floor is drawn on to the camera.",
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"sequence":{"type":"string"},
          "at":{"type":["string","number"]},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},
          "width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096}},"required":["project","shot"]})",
@@ -840,7 +841,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
      R"({"type":"object","properties":{"project":{"type":"string"},"shot":{"type":"string"},"scene":{"type":"string"},"prompt":{"type":"string"},
          "model":{"type":"string"},"image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},
          "seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},"settings":{"type":"object"},
-         "strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},"new_frame":{"type":"boolean"},"new_clip":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
+         "keyframes":{"type":["string","array"],"description":"off (default), auto, or seconds into the shot: a picture of the moment someone walks behind a thing, made from the first frame with her moved there, given to the video model at that time (a trial: FILM_LAB 68)."},"keyframe_strength":{"type":"number","description":"How much her place may change in the keyframe, 0.3-1 (default 0.65)."},"strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"},"new_frame":{"type":"boolean"},"new_clip":{"type":"boolean"},"run":{"type":"boolean"},"end_frame":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]}},"required":["project","shot"]})",
      &Impl::shot_generate},
     {"scene.generate", "world", true,
      "Make every shot of a scene, in its order, as one job (jobs.get follows it all; jobs.cancel stops it). First frames that are "
@@ -855,7 +856,7 @@ const Engine::Impl::Tool Engine::Impl::kTools[] = {
          "model":{"type":"string"},"seconds":{"type":"number"},"megapixels":{"type":"number"},"seed":{"type":"integer"},"sequence":{"type":"string"},
          "settings":{"type":"object"},"new_frames":{"type":"boolean"},"check_only":{"type":"boolean"},"end_frame":{"type":"boolean"},
          "split_action":{"type":"boolean"},"split_lines":{"type":"boolean"},"move_words":{"type":"string","enum":["after","first"]},
-         "image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},"strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"}},"required":["project","scene"]})",
+         "image_model":{"type":"string","enum":["krea2.turbo-int8","z-image.turbo-int8"]},"strength":{"type":"number"},"keyframes":{"type":["string","array"],"description":"off (default), auto, or seconds into the shot: a picture of the moment someone walks behind a thing, made from the first frame with her moved there, given to the video model at that time (a trial: FILM_LAB 68)."},"keyframe_strength":{"type":"number","description":"How much her place may change in the keyframe, 0.3-1 (default 0.65)."},"strength_map":{"type":"boolean"},"strengths":{"type":"object"},"retries":{"type":"integer","minimum":0,"maximum":3},"floor_lines":{"type":"boolean"},"shadows":{"type":"boolean"}},"required":["project","scene"]})",
      &Impl::scene_generate},
     {"gen.save_to_library", "gen", true,
      "Publish a generative clip's own workflow to the project's library as a new Clip Workflow (a card in the Generate panel). "

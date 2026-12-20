@@ -157,6 +157,14 @@ double shot_seconds(const json &scene, const json &shot);
 // camera that stays and turns with someone who comes within 1 m of it, lines that need more than 2 s longer than the walk.
 std::vector<std::string> follow_warnings(const json &scene, const json &shot, const json &cast, double seconds);
 
+// Keyframes (Step 15): the moments of a shot worth showing the video model as a picture, because words alone are not followed
+// there (FILM_LAB 66, 67): a person who walks in the shot and is, as its camera sees it, behind a thing standing on the ground
+// (a prop 40 cm high or more that nobody carries): farther from the camera than it and in line with it. For each such stretch the
+// time she is most in line with it, none in the first or last second of the shot; at most 2 a shot, the most hidden first, then in
+// time order: [{"t": 0..1 of the shot, "seconds", "who": placement, "behind": placement, "words": "Mara is behind the table, half
+// hidden by it."}].
+json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds);
+
 // The shots of a scene in their order: `shot_order` first (the IDs that are shots), then any shot it leaves out.
 std::vector<std::string> shots_in_order(const json &scene);
 

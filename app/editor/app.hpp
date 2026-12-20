@@ -772,7 +772,7 @@ private:
   void shot_set_camera(json camera); // shot.update camera on the selected shot
   void shot_camera_from_view();
   void shot_render_guides();
-  void shot_generate();
+  void shot_generate(bool keyframes_only = false);
   void shot_make_frame();
   void shot_make_sound();
   void shot_start_job(const char *tool, json params, const std::string &what);
@@ -793,6 +793,7 @@ private:
   void draw_shot_video(const json &scene, const json &shot);
   void draw_shot_picture(const std::string &path, const char *mark, const char *tip);
   std::string shot_model_;   // the video model the Shot panel generates with; empty: the engine's choice
+  bool shot_keyframes_on_ = false; // World Step 15: show the video model the moment someone is behind a thing (keyframes auto)
   bool shot_prompt_active_ = false;
   char shot_prompt_text_[4096] = {};
   std::string shot_job_, shot_job_kind_, shot_job_shot_; // a shot.frame or shot.sound job started here, and its shot

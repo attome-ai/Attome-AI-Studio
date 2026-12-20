@@ -1242,7 +1242,82 @@ std::vector<std::string> follow_warnings(const json &scene, const json &shot, co
   return out;
 }
 
-// ---- people who talk (Step 11) ------------------------------------------------------------------------------------------------------------
+json keyframe_times(const json &scene, const json &shot, const json &cast, double seconds) {
+  struct Run {
+    double t = 0.0, score = 1e30;
+    std::string who, behind;
+  };
+  std::vector<Run> runs;
+  seconds = std::max(0.5, seconds);
+  constexpr int kSteps = 60;
+  const json &placements = object_at(scene, "placements");
+  for (auto p = placements.begin(); p != placements.end(); ++p) {
+    if (!is_person(cast, *p) || !placement_moves(*p))
+      continue;
+    const Action act = action_of(scene, *p);
+    for (auto x = placements.begin(); x != placements.end(); ++x) {
+      const json &entry = object_at(cast, text_at(*x, "entry").c_str());
+      if (entry.value("kind", std::string()) != "prop" || thing_moves(scene, x.key()) || small_thing(entry) || entry_height(cast, *x, 0.75) < 0.4)
+        continue;
+      const json spec = stand_in_spec(entry);
+      const json size = spec.is_object() ? spec.value("size_m", json()) : json();
+      const double half = size.is_array() && size.size() == 3 && size[0].is_number() && size[2].is_number()
+                              ? std::max(size[0].get<double>(), size[2].get<double>()) * 0.5
+                              : 0.6;
+      const V3 c = point_of(x->value("position", json::array({0, 0, 0})));
+      Run run;
+      bool in = false;
+      const auto close = [&] {
+        if (in && run.score < 1e29)
+          runs.push_back(run);
+        in = false;
+        run = Run{};
+      };
+      for (int i = 0; i <= kSteps; ++i) {
+        const double t = double(i) / kSteps;
+        const json cam = camera_at(scene, shot, t);
+        const V3 at = point_of(cam["position"]), target = point_of(cam["target"]);
+        const V3 f = unit(V3{target.x - at.x, 0.0, target.z - at.z}), r = unit(cross(f, V3{0, 1, 0}));
+        const V3 me = state_at(act, action_time(shot, t)).at;
+        const double zt = dot(minus(c, at), f), zp = dot(minus(me, at), f);
+        bool behind = false;
+        double lateral = 1e30;
+        if (zt > 0.3 && zp > zt + 0.3) { // farther from the camera than the thing: seen in line with it?
+          lateral = std::abs(dot(minus(me, at), r) * zt / zp - dot(minus(c, at), r));
+          behind = lateral < half + 0.1 && ground_length(minus(me, c)) < half + 2.0;
+        }
+        if (!behind) {
+          close();
+          continue;
+        }
+        in = true;
+        // The keyframe goes where she is most hidden, and not in the first or last second (the first frame and the end hold those).
+        const double s = t * seconds;
+        if (s >= 1.0 && s <= seconds - 1.0 && lateral < run.score) {
+          run.score = lateral;
+          run.t = t;
+          run.who = p.key();
+          run.behind = x.key();
+        }
+      }
+      close();
+    }
+  }
+  std::sort(runs.begin(), runs.end(), [](const Run &a, const Run &b) { return a.score < b.score; });
+  if (runs.size() > 2)
+    runs.resize(2);
+  std::sort(runs.begin(), runs.end(), [](const Run &a, const Run &b) { return a.t < b.t; });
+  json out = json::array();
+  for (const Run &r : runs)
+    out.push_back({{"t", std::round(r.t * 1000.0) / 1000.0},
+                   {"seconds", std::round(r.t * seconds * 100.0) / 100.0},
+                   {"who", r.who},
+                   {"behind", r.behind},
+                   {"words", placed_name(scene, cast, r.who) + " is behind " + the_name(placed_name(scene, cast, r.behind)) + ", half hidden by it."}});
+  return out;
+}
+
+// ---- people who talk (Step 11)------------------------------------------------------------------------------------------------------------
 
 json shot_lines(const json &scene, const json &shot) {
   json out = json::array();

@@ -51,6 +51,10 @@ json shot_workflow(const ModelDecl &model) {
     inputs["voice"] = exposed_input("audio", "Voice", order++, gen, "voice");
   if (model.takes("continue_from")) // an earlier clip this one carries on from, seamlessly
     inputs["continue_from"] = exposed_input("video", "Continue from", order++, gen, "continue_from");
+  if (model.takes("keyframes")) { // pictures inside the clip (World Step 15: the moment someone is behind a thing), at these seconds
+    inputs["keyframes"] = exposed_input("image", "Keyframes", order++, gen, "keyframes");
+    inputs["keyframe_at"] = exposed_input("number", "Keyframe times", order++, gen, "keyframe_at");
+  }
   inputs["seed"] = exposed_input("integer", "Seed", order++, gen, "seed");
 
   // Where they sit: the model next to what feeds it, so the whole graph is no wider than a view at a size the text can be read.

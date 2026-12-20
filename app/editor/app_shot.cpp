@@ -278,18 +278,28 @@ void App::shot_make_sound() {
   shot_start_job("shot.sound", {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}}, "Making the sound");
 }
 
-void App::shot_generate() {
+void App::shot_generate(bool keyframes_only) {
   if (selected_shot_.empty())
     return;
   const std::string name = shot_name_in(doc_, shot_scene_, selected_shot_);
   json params = {{"project", project_path_}, {"shot", selected_shot_}, {"scene", shot_scene_}};
   if (!shot_model_.empty())
     params["model"] = shot_model_;
+  if (shot_keyframes_on_ || keyframes_only)
+    params["keyframes"] = "auto";
+  if (keyframes_only) { // another keyframe, without the video yet
+    params["new_keyframes"] = true;
+    params["run"] = false;
+  }
   json made;
   gen_job_state_ = json::object();
   if (!rpc("shot.generate", params, made))
     return;
   refresh();
+  if (keyframes_only) {
+    say("Made another picture of the moment behind the table for \"" + name + "\". Make the video to use it.", false, false);
+    return;
+  }
   const json job = made.value("job", json::object());
   if (job.value("job_id", json()).is_string()) {
     gen_job_ = job["job_id"].get<std::string>();
@@ -444,6 +454,47 @@ void App::draw_shot_video(const json &scene, const json &shot) {
   const bool running = !gen_job_.empty();
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
   ImGui::TextColored(hexv(look::fg2), "2. The video");
+  // Keyframes (World Step 15): when someone walks behind a thing, a picture of that moment made from the first frame, shown to the
+  // video model there. A trial, off unless ticked (FILM_LAB 68).
+  const json cast_now = object_in(doc_, "cast");
+  const json behind = atm::gen::keyframe_times(scene, shot, cast_now, atm::gen::shot_seconds(scene, shot));
+  if (!behind.empty()) {
+    const std::string thing = behind[0].value("words", std::string());
+    ImGui::Checkbox("Show the video the moment behind the thing##shot_keyframes", &shot_keyframes_on_);
+    ui_mark("field:shot_keyframes");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", ("Words alone are not followed here (" + thing + "). Ticked, a picture of that moment is made from the first frame "
+                               "and the video is shown it at that time. A trial: she gets behind more often, but the video may jump or show her twice.").c_str());
+    const json kept = shot.value("keyframes", json::array());
+    if (shot_keyframes_on_ && kept.is_array())
+      for (size_t i = 0; i < kept.size(); ++i) {
+        const json &k = kept[i];
+        ImGui::PushTextWrapPos(0.0f);
+        char at[64];
+        std::snprintf(at, sizeof at, "At %.1f s: ", k.value("seconds", 0.0));
+        ImGui::TextColored(hexv(look::fg3), "%s%s", at, k.value("words", std::string()).c_str());
+        if (k.value("dropped", false))
+          ImGui::TextColored(hexv(look::accent2), "Not used: it changed the room, or does not show her.");
+        ImGui::PopTextWrapPos();
+        ImGui::PushID(int(i));
+        ImGui::BeginGroup();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        ImGui::PushItemWidth(avail * 0.5f);
+        ImGui::BeginChild("##key", ImVec2(avail * 0.5f, avail * 0.5f * float(std::max(1, canvas_h_)) / float(std::max(1, canvas_w_)) + 2.0f), false,
+                          ImGuiWindowFlags_NoScrollbar);
+        draw_shot_picture(k.value("path", std::string()), "shot_keyframe", "The moment behind the thing, made from the first frame");
+        ImGui::EndChild();
+        ImGui::PopItemWidth();
+        ImGui::EndGroup();
+        ImGui::PopID();
+      }
+    if (shot_keyframes_on_) {
+      if (soft_button("shot_make_keyframe", kept.empty() ? "Make the keyframe" : "Another keyframe", ImVec2(0.0f, 28.0f), frame_current && !running && !frame_running))
+        pending_ = [this] { shot_generate(true); };
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "Make the picture of that moment again (a few seconds), to look at it before the video.");
+    }
+  }
   if (soft_button("shot_make_video", clip ? "Make the video again" : "Make the video", ImVec2(0.0f, 30.0f),
                   frame_current && !running && !frame_running, !frame_path.empty()))
     pending_ = [this] { shot_generate(); };

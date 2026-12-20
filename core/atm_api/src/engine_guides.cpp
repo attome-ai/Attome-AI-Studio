@@ -8,6 +8,7 @@
 #include <limits>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <future>
 
 #include "atm/base/hash.hpp"
@@ -299,6 +300,105 @@ Result<json> Engine::Impl::shot_render(const json &params) {
   out.want_depth = true;
   ATM_CHECK(raster->render(view, draw, out));
   const size_t n = size_t(width) * size_t(height);
+  // A room that reaches the camera (Step 15c): when a room's stand-in stands in front of the camera and the camera is outside its floor,
+  // the bare ground seen in front of the room is drawn in the room floor's colour, so its floor goes on to the bottom of the frame (in
+  // FILM_LAB 67 the bare ground there became a counter and a sink). Only for rooms: a road or a field ends where it ends.
+  size_t front_ground = 0, front_bare = 0, front_pixels = 0; // the bottom third of the frame: its ground pixels left bare, all of them
+  bool room_reached = false;
+  {
+    float fx = target.x - eye.x, fy = target.y - eye.y, fz = target.z - eye.z;
+    const float fl = std::max(1e-6f, std::sqrt(fx * fx + fy * fy + fz * fz));
+    fx /= fl, fy /= fl, fz /= fl;
+    float rx = -fz, rz = fx;
+    const float rl = std::max(1e-6f, std::sqrt(rx * rx + rz * rz));
+    rx /= rl, rz /= rl;
+    const float ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy;
+    const float th = std::tan(float(gen::lens_fov_y(lens, aspect)) * 0.5f), tw = th * aspect;
+    const auto ground_at = [&](float px, float py, float &gx, float &gz) {
+      const float sx = (2.0f * px / float(width) - 1.0f) * tw, sy = (1.0f - 2.0f * py / float(height)) * th;
+      const float dx = fx + rx * sx + ux * sy, dy = fy + uy * sy, dz = fz + rz * sx + uz * sy;
+      if (dy > -1e-5f)
+        return false;
+      const float t = -eye.y / dy;
+      gx = eye.x + dx * t, gz = eye.z + dz * t;
+      return true;
+    };
+    for (size_t k = 0; k < drawn.size(); ++k) {
+      const Item *room = drawn[k];
+      const json spec = room->kind == "location" ? gen::stand_in_spec(object_at(cast, room->entry.c_str())) : json();
+      const json size = spec.is_object() ? spec.value("size_m", json()) : json();
+      if (!spec.is_object() || spec.value("shape", std::string()) != "room" || !size.is_array() || size.size() != 3 || !size[0].is_number() || !size[2].is_number())
+        continue;
+      const float hw = size[0].get<float>() * 0.5f, hd = size[2].get<float>() * 0.5f, c = std::cos(room->turn), s = std::sin(room->turn);
+      const auto local = [&](float x, float z, float &lx, float &lz) { // into the room's own axes
+        const float ox = x - room->at.x, oz = z - room->at.z;
+        lx = ox * c - oz * s, lz = ox * s + oz * c;
+      };
+      float ex, ez;
+      local(eye.x, eye.z, ex, ez);
+      if (std::abs(ex) < hw && std::abs(ez) < hd)
+        continue; // the camera stands in the room
+      // The colour of the room's floor as drawn (its pixels at height 0).
+      double sum[3] = {0, 0, 0};
+      size_t count = 0;
+      for (size_t i = 0; i < n; i += 3)
+        if (out.ids[i] == uint32_t(k + 1) && out.depth[i] < 1.0f) {
+          float gx, gz;
+          const int px = int(i % size_t(width)), py = int(i / size_t(width));
+          if (!ground_at(px + 0.5f, py + 0.5f, gx, gz))
+            continue;
+          const float dxw = gx - eye.x, dzw = gz - eye.z, along = dxw * fx + (-eye.y) * fy + dzw * fz;
+          const float d = out.depth[i], metres_here = near_m * far_m / (far_m - d * (far_m - near_m));
+          if (std::abs(metres_here - along) > 0.02f * along + 0.02f)
+            continue; // a wall
+          for (int ch = 0; ch < 3; ++ch)
+            sum[ch] += out.rgba[i * 4 + ch];
+          ++count;
+        }
+      if (count < 20)
+        continue; // its floor is not seen
+      const uint8_t floor_colour[3] = {uint8_t(sum[0] / count), uint8_t(sum[1] / count), uint8_t(sum[2] / count)};
+      for (int py = 0; py < height; ++py)
+        for (int px = 0; px < width; ++px) {
+          const size_t i = size_t(py) * size_t(width) + size_t(px);
+          float gx, gz;
+          if (out.ids[i] != 0xFFFFu || !ground_at(px + 0.5f, py + 0.5f, gx, gz))
+            continue;
+          // In front of the room: the way from the camera through this point goes on into the room's floor.
+          float lx, lz;
+          local(gx, gz, lx, lz);
+          const float dx = lx - ex, dz = lz - ez;
+          double enter = 0.0, leave = 1e30;
+          bool hits = true;
+          for (const auto [o, d, half] : {std::tuple{ex, dx, hw}, std::tuple{ez, dz, hd}}) {
+            if (std::abs(d) < 1e-6f) {
+              hits = hits && std::abs(o) < half;
+              continue;
+            }
+            double a = (-half - o) / d, b = (half - o) / d;
+            if (a > b)
+              std::swap(a, b);
+            enter = std::max(enter, a), leave = std::min(leave, b);
+          }
+          if (!hits || enter > leave || enter < 1.0) // 1: this point itself (the way is from the camera to it)
+            continue;
+          for (int ch = 0; ch < 3; ++ch)
+            out.rgba[i * 4 + ch] = floor_colour[ch];
+          out.ids[i] = uint32_t(k + 1); // the room's floor from now on (the lines, the areas)
+          room_reached = true;
+        }
+    }
+    bool place_drawn = false;
+    for (const Item *it : drawn)
+      place_drawn = place_drawn || it->kind == "location";
+    for (int py = height * 2 / 3; py < height && place_drawn; ++py)
+      for (int px = 0; px < width; ++px) {
+        const uint32_t id = out.ids[size_t(py) * size_t(width) + size_t(px)];
+        ++front_pixels;
+        front_ground += id == 0xFFFFu ? 1 : 0;
+      }
+    front_bare = front_ground;
+  }
   // The room in the guide (Step 14b): on the floor (the bare ground and a place's floor: whatever is drawn at height 0), lines a metre
   // apart that fade with distance, and a soft shadow under each person and thing, so the picture model sees how far the floor goes.
   const bool floor_lines = params.value("floor_lines", true), shadows = params.value("shadows", true);
@@ -542,6 +642,21 @@ Result<json> Engine::Impl::shot_render(const json &params) {
                                       " % of the frame is bare ground and sky): the first frame will invent the room and how far away its walls are. "
                                       "Give the scene a place (a room's or a street's stand-in) to hold it."});
   }
+  if (room_reached)
+    result["room_reaches_camera"] = true;
+  // Bare ground in front of a place that does not reach the camera (Step 15c): the first frame puts something there.
+  if (front_pixels > 0 && double(front_bare) / double(front_pixels) > 0.1) {
+    std::string place;
+    for (const Item *it : drawn)
+      if (it->kind == "location" && place.empty())
+        place = it->name;
+    if (!result.contains("warnings"))
+      result["warnings"] = json::array();
+    result["warnings"].push_back("The bottom of this shot (" + std::to_string(int(std::lround(100.0 * double(front_bare) / double(front_pixels)))) +
+                                 " % of its lowest third) is bare ground in front of " + place +
+                                 ": the first frame will put something there. Stand the camera in the place, or give it a floor that reaches the camera.");
+  }
+  (void)front_ground;
   return result;
 }
 
@@ -903,6 +1018,396 @@ Result<json> Engine::Impl::shot_frame(const json &params) {
   return json{{"job_id", job->id}, {"shot", w.ref.shot}, {"path", path}, {"framing", guides.value("framing", std::string())}, {"guides", guides}};
 }
 
+namespace {
+
+// ---- keyframes (Step 15a) ------------------------------------------------------------------------------------------------------------
+
+std::string one_decimal(double v) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.1f", v);
+  return text;
+}
+
+struct Picture {
+  int w = 0, h = 0;
+  std::vector<uint8_t> bgrx;
+  const uint8_t *at(double x, double y) const { // a point given as 0..1 across and down: the nearest pixel
+    const int px = std::clamp(int(x * w), 0, w - 1), py = std::clamp(int(y * h), 0, h - 1);
+    return bgrx.data() + (size_t(py) * size_t(w) + size_t(px)) * 4;
+  }
+};
+Result<Picture> read_picture(const std::string &path, int box_w = 0, int box_h = 0) {
+  ATM_TRY(media::Still s, media::read_still(path, box_w, box_h));
+  Picture p{s.width, s.height, std::vector<uint8_t>(size_t(s.width) * size_t(s.height) * 4)};
+  media::nv12_to_bgrx(s.nv12.data(), s.width, s.height, p.bgrx.data());
+  return p;
+}
+// A mask picture as on (1) and off (0), at its own size.
+struct Mask {
+  int w = 0, h = 0;
+  std::vector<uint8_t> on;
+  bool at(double x, double y) const {
+    if (x < 0.0 || y < 0.0 || x >= 1.0 || y >= 1.0)
+      return false;
+    return on[size_t(std::min(h - 1, int(y * h))) * size_t(w) + size_t(std::min(w - 1, int(x * w)))] != 0;
+  }
+  std::array<double, 4> box() const { // x0, y0, x1, y1 as 0..1; all 0 when empty
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        if (on[size_t(y) * size_t(w) + size_t(x)])
+          x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+    if (x1 < 0)
+      return {0, 0, 0, 0};
+    return {double(x0) / w, double(y0) / h, double(x1 + 1) / w, double(y1 + 1) / h};
+  }
+};
+Result<Mask> read_mask(const std::string &path, int box_w = 0, int box_h = 0) {
+  ATM_TRY(media::Still s, media::read_still(path, box_w, box_h));
+  Mask m{s.width, s.height, std::vector<uint8_t>(size_t(s.width) * size_t(s.height))};
+  for (size_t i = 0; i < m.on.size(); ++i)
+    m.on[i] = s.nv12[i] > 125 ? 1 : 0;
+  return m;
+}
+
+// A small copy's light (luma, 0..255), or how strongly it changes at each pixel (its edges), softened by `soften` passes of a
+// five-point average.
+std::vector<float> light_of(const media::Still &s) {
+  std::vector<float> v(size_t(s.width) * size_t(s.height));
+  for (size_t i = 0; i < v.size(); ++i)
+    v[i] = float(s.nv12[i]);
+  return v;
+}
+std::vector<float> edges_of(const media::Still &s, int soften) {
+  const int w = s.width, h = s.height;
+  std::vector<float> e(size_t(w) * size_t(h), 0.0f), t(e.size());
+  const uint8_t *y = s.nv12.data();
+  for (int r = 1; r + 1 < h; ++r)
+    for (int c = 1; c + 1 < w; ++c) {
+      const float gx = float(y[size_t(r) * w + c + 1]) - float(y[size_t(r) * w + c - 1]);
+      const float gy = float(y[size_t(r + 1) * w + c]) - float(y[size_t(r - 1) * w + c]);
+      e[size_t(r) * w + c] = std::sqrt(gx * gx + gy * gy);
+    }
+  for (int k = 0; k < soften; ++k) {
+    for (int r = 0; r < h; ++r)
+      for (int c = 0; c < w; ++c) {
+        const auto at = [&](int rr, int cc) { return e[size_t((rr + h) % h) * w + size_t((cc + w) % w)]; };
+        t[size_t(r) * w + c] = (at(r, c) + at(r - 1, c) + at(r + 1, c) + at(r, c - 1) + at(r, c + 1)) / 5.0f;
+      }
+    e.swap(t);
+  }
+  return e;
+}
+
+// Where someone drawn in the guide is in a picture made from it (no model): the scale (about the middle of their box) and the shift (as
+// shares of the frame) at which the guide's values in their box, grown by 15 %, best match the picture's, and how well (a correlation).
+// The picture model keeps roughly where people stand but not their sizes (FILM_LAB 68: 1.2 and 1.5 times the guide's). Scales 0.59 to 2,
+// shifts up to a fifth of the frame. (Finding a thing this way failed: on FILM_LAB 68's 8 frames a table was found right in 2.)
+struct Found {
+  double scale = 1.0, dx = 0.0, dy = 0.0, score = -1.0, cx = 0.5, cy = 0.5;
+  std::array<double, 4> box; // the box searched for, in the guide
+  std::array<double, 2> to_frame(double x, double y) const { return {cx + scale * (x - cx) + dx, cy + scale * (y - cy) + dy}; }
+  std::array<double, 4> frame_box() const {
+    const auto a = to_frame(box[0], box[1]), b = to_frame(box[2], box[3]);
+    return {a[0], a[1], b[0], b[1]};
+  }
+};
+Found find_in_frame(const std::vector<float> &guide, int gw, int gh, const std::array<double, 4> &box, const std::vector<float> &frame, int fw, int fh) {
+  Found best;
+  best.box = box;
+  if (box[2] <= box[0])
+    return best;
+  best.cx = (box[0] + box[2]) * 0.5;
+  best.cy = (box[1] + box[3]) * 0.5;
+  const double px = (box[2] - box[0]) * 0.15 + 2.0 / gw, py = (box[3] - box[1]) * 0.15 + 2.0 / gh;
+  struct Point {
+    double x, y;
+    float v;
+  };
+  std::vector<Point> points;
+  for (int y = std::max(0, int((box[1] - py) * gh)); y < std::min(gh, int((box[3] + py) * gh) + 1); ++y)
+    for (int x = std::max(0, int((box[0] - px) * gw)); x < std::min(gw, int((box[2] + px) * gw) + 1); ++x)
+      points.push_back({(x + 0.5) / gw, (y + 0.5) / gh, guide[size_t(y) * gw + x]});
+  if (points.size() < 20)
+    return best;
+  double tm = 0.0;
+  for (const Point &p : points)
+    tm += p.v;
+  tm /= double(points.size());
+  double tv = 0.0;
+  for (const Point &p : points)
+    tv += (p.v - tm) * (p.v - tm);
+  if (tv < 1e-6)
+    return best;
+  for (int k = -9; k <= 12; ++k) { // 0.59 to 2, twelve steps a doubling, 1 among them
+    const double s = std::pow(2.0, k / 12.0);
+    for (double dy = -0.2; dy <= 0.2001; dy += 2.0 / fh)
+      for (double dx = -0.2; dx <= 0.2001; dx += 2.0 / fw) {
+        double sf = 0.0, sff = 0.0, stf = 0.0;
+        for (const Point &p : points) {
+          const double qx = best.cx + s * (p.x - best.cx) + dx, qy = best.cy + s * (p.y - best.cy) + dy;
+          float v = 0.0f;
+          if (qx >= 0.0 && qy >= 0.0 && qx < 1.0 && qy < 1.0)
+            v = frame[size_t(int(qy * fh)) * fw + size_t(int(qx * fw))];
+          sf += v, sff += double(v) * v, stf += (p.v - tm) * v;
+        }
+        const double n = double(points.size()), fv = sff - sf * sf / n;
+        if (fv < 1e-6)
+          continue;
+        const double r = stf / std::sqrt(tv * fv);
+        if (r > best.score)
+          best.scale = s, best.dx = dx, best.dy = dy, best.score = r;
+      }
+  }
+  return best;
+}
+
+double overlap_share(const std::array<double, 4> &a, const std::array<double, 4> &b) { // intersection over union
+  const double ix = std::max(0.0, std::min(a[2], b[2]) - std::max(a[0], b[0])), iy = std::max(0.0, std::min(a[3], b[3]) - std::max(a[1], b[1]));
+  const double i = ix * iy, u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i;
+  return u > 0.0 ? i / u : 0.0;
+}
+
+void box_blur(std::vector<float> &v, int w, int h, int r) {
+  if (r < 1)
+    return;
+  std::vector<float> t(v.size());
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        double s = 0.0;
+        int n = 0;
+        for (int k = -r; k <= r; ++k) {
+          const int xx = pass == 0 ? x + k : x, yy = pass == 0 ? y : y + k;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h)
+            s += v[size_t(yy) * w + xx], ++n;
+        }
+        t[size_t(y) * w + x] = float(s / n);
+      }
+    v.swap(t);
+  }
+}
+
+} // namespace
+
+// The keyframes of a shot (Step 15): for each moment of gen::keyframe_times (or the seconds asked), a picture made from the first frame
+// with the person moved there, behind the thing, and nothing else changed. Kept on the shot; reused while the first frame, the layout
+// and the times have not changed.
+Result<json> Engine::Impl::shot_keyframes(const ShotWork &w, const json &params, const json &frame, const json &guides, double seconds,
+                                          json &ops, json &warnings) {
+  json out = json::array();
+  // Off unless asked (FILM_LAB 68: with a keyframe she went behind the table in 4 of 5 videos, against 0 of 3 without, but 2 of the 4
+  // jumped or showed her twice, and a walk round a table stopped short).
+  const json ask = params.value("keyframes", json("off"));
+  if (ask == "off")
+    return out;
+  if (!ask.is_array() && ask != "auto")
+    return bad_param("keyframes", "must be \"auto\", \"off\" or a list of seconds into the shot");
+  json times = gen::keyframe_times(w.scene, w.shot, w.cast, seconds);
+  if (ask.is_array()) { // the seconds asked, for the first one behind a thing the shot has
+    if (times.empty() && !ask.empty())
+      return bad_param("keyframes", "has times, but nobody in this shot walks behind a thing (a keyframe shows that moment)");
+    json asked = json::array();
+    for (const json &s : ask) {
+      if (!s.is_number() || s.get<double>() < 0.5 || s.get<double>() > seconds - 0.5)
+        return bad_param("keyframes", "must each be seconds into the shot, from 0.5 to half a second before its end");
+      json one = times[0];
+      one["seconds"] = s;
+      one["t"] = r3(s.get<double>() / seconds);
+      asked.push_back(one);
+    }
+    times = std::move(asked);
+  }
+  if (times.empty())
+    return out;
+  const double strength = params.value("keyframe_strength", 0.65);
+  if (strength < 0.3 || strength > 1.0)
+    return bad_param("keyframe_strength", "must be from 0.3 to 1: how much her place may change");
+  const std::string first = frame.value("path", std::string());
+  const std::string layout = layout_hash(w);
+  const json kept = w.shot.value("keyframes", json());
+  // Reused: the same first frame, layout and times, and each file still there.
+  bool reuse = kept.is_array() && kept.size() == times.size() && !params.value("new_frame", false) && !params.value("new_keyframes", false) &&
+               !params.contains("keyframe_strength");
+  for (size_t i = 0; reuse && i < times.size(); ++i) {
+    std::error_code ec;
+    reuse = kept[i].value("from", std::string()) == first && kept[i].value("layout", std::string()) == layout &&
+            std::abs(kept[i].value("seconds", -1.0) - times[i].value("seconds", 0.0)) < 1e-6 && fs::exists(to_path(kept[i].value("path", std::string())), ec);
+  }
+  if (reuse)
+    return kept;
+
+  const auto start_mask = [&](const std::string &placement) {
+    for (const json &p : guides.value("placements", json::array()))
+      if (p.value("placement", std::string()) == placement)
+        return p.value("mask", std::string());
+    return std::string();
+  };
+  ATM_TRY(media::Still guide_small, media::read_still(guides.value("colour", std::string()), 320, 320));
+  ATM_TRY(media::Still frame_small, media::read_still(first, 320, 320));
+  ATM_TRY(Picture f, read_picture(first));
+  for (size_t n = 0; n < times.size(); ++n) {
+    const json &k = times[n];
+    const std::string who = k.value("who", std::string()), behind = k.value("behind", std::string());
+    const std::string what = k.value("words", std::string());
+    // 1. Where she is in the first frame, and how much bigger or smaller than in the guide: found by her light, and only when her edges
+    // find her in the same place (FILM_LAB 68: where the two agreed, she was found right in 6 of 6 frames).
+    const std::string her_mask = start_mask(who);
+    if (her_mask.empty()) {
+      warnings.push_back("No keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + "): she is not in the first frame's guide.");
+      continue;
+    }
+    ATM_TRY(Mask her0_small, read_mask(her_mask, 320, 320));
+    const auto her_box = her0_small.box();
+    const Found her = find_in_frame(light_of(guide_small), guide_small.width, guide_small.height, her_box, light_of(frame_small), frame_small.width, frame_small.height);
+    const Found her_edges = find_in_frame(edges_of(guide_small, 3), guide_small.width, guide_small.height, her_box, edges_of(frame_small, 3), frame_small.width,
+                                          frame_small.height);
+    const double agree = overlap_share(her.frame_box(), her_edges.frame_box());
+    if (agree < params.value("keyframe_agree", 0.6)) {
+      warnings.push_back("No keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + "): she could not be found for sure in the first frame. "
+                         "The video is made without it; another first frame (new_frame, or a seed) may do.");
+      continue;
+    }
+    // 2. The guide at that moment: where she is, as the guide draws her (the parts the guide's thing hides are not drawn).
+    json render_params = {{"project", w.project_ref}, {"shot", w.ref.shot}, {"scene", w.ref.scene}, {"at", k.value("t", 0.5)},
+                          {"width", guides.value("width", 1280)}, {"height", guides.value("height", 720)}};
+    for (const char *key : {"sequence", "floor_lines", "shadows"})
+      if (params.contains(key))
+        render_params[key] = params[key];
+    ATM_TRY(json at_guides, shot_render(render_params));
+    std::string her_t_path;
+    for (const json &p : at_guides.value("placements", json::array()))
+      if (p.value("placement", std::string()) == who)
+        her_t_path = p.value("mask", std::string());
+    if (her_t_path.empty()) {
+      warnings.push_back("No keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + "): she is not in the frame then.");
+      continue;
+    }
+    ATM_TRY(Picture gt, read_picture(at_guides.value("colour", std::string())));
+    ATM_TRY(Mask her_t, read_mask(her_t_path));
+    const auto bt = her_t.box();
+    if (bt[2] <= bt[0]) {
+      warnings.push_back("No keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + "): she is hidden all through then.");
+      continue;
+    }
+    // Where she is then, carried from the guide into the first frame by her own match (her start there, her size there). The parts of
+    // her the guide's thing hides are not drawn: there the first frame stays, and it has its own (bigger or smaller) thing there.
+    const int W = f.w, H = f.h;
+    Picture start = f;
+    std::vector<float> map(size_t(W) * size_t(H), 0.0f), old_area(size_t(W) * size_t(H), 0.0f);
+    // 3. Her old spot: filled across, row by row, from the first frame on both sides of a wide box round where she was found.
+    const auto o = her.frame_box();
+    const double ow = o[2] - o[0];
+    const int x0 = std::clamp(int((o[0] - std::max(0.03, ow * 0.3)) * W), 1, W - 2), x1 = std::clamp(int((o[2] + std::max(0.03, ow * 0.3)) * W), 1, W - 2);
+    const int y0 = std::clamp(int((o[1] - 0.05) * H), 0, H - 1), y1 = std::clamp(int((o[3] + 0.03) * H), 0, H - 1);
+    for (int y = y0; y <= y1 && x1 > x0; ++y) {
+      const uint8_t *l = f.bgrx.data() + (size_t(y) * W + size_t(x0 - 1)) * 4, *r = f.bgrx.data() + (size_t(y) * W + size_t(x1 + 1)) * 4;
+      for (int x = x0; x <= x1; ++x) {
+        const double a = double(x - x0) / double(x1 - x0);
+        uint8_t *d = start.bgrx.data() + (size_t(y) * W + size_t(x)) * 4;
+        for (int c = 0; c < 3; ++c)
+          d[c] = uint8_t(std::lround(l[c] * (1.0 - a) + r[c] * a));
+        old_area[size_t(y) * W + x] = 1.0f;
+      }
+    }
+    // 4. Her then.
+    std::vector<float> her_area(size_t(W) * size_t(H), 0.0f);
+    const auto q0 = her.to_frame(bt[0], bt[1]), q1 = her.to_frame(bt[2], bt[3]);
+    for (int y = std::max(0, int(q0[1] * H)); y < std::min(H, int(q1[1] * H) + 1); ++y)
+      for (int x = std::max(0, int(q0[0] * W)); x < std::min(W, int(q1[0] * W) + 1); ++x) {
+        const double gx = her.cx + ((x + 0.5) / W - her.dx - her.cx) / her.scale, gy = her.cy + ((y + 0.5) / H - her.dy - her.cy) / her.scale;
+        if (!her_t.at(gx, gy))
+          continue;
+        const uint8_t *s = gt.at(gx, gy);
+        uint8_t *d = start.bgrx.data() + (size_t(y) * W + size_t(x)) * 4;
+        d[0] = s[0], d[1] = s[1], d[2] = s[2];
+        her_area[size_t(y) * W + x] = 1.0f;
+      }
+    // 5. How much each pixel may change: her place then, grown and softened, at `strength`; her old spot at 0.5; the rest 0.
+    const int r = std::max(4, W / 45);
+    std::vector<float> grown(her_area.size(), 0.0f);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x)
+        if (her_area[size_t(y) * W + x] > 0.0f)
+          for (int yy = std::max(0, y - r); yy <= std::min(H - 1, y + r); yy += 2)
+            for (int xx = std::max(0, x - r); xx <= std::min(W - 1, x + r); xx += 2)
+              grown[size_t(yy) * W + xx] = 1.0f;
+    box_blur(grown, W, H, r / 2);
+    box_blur(old_area, W, H, std::max(2, W / 120));
+    std::vector<uint8_t> grey(map.size());
+    for (size_t i = 0; i < map.size(); ++i) {
+      map[i] = std::max(grown[i] * float(strength), old_area[i] * 0.5f);
+      grey[i] = uint8_t(std::lround(std::clamp(map[i], 0.0f, 1.0f) * 255.0f));
+    }
+    // 6. The picture: the first frame's model and seed, the words of that moment with what she does there said first. The start picture
+    // and the map are kept beside it (name_start.png, name_strength.png).
+    const ShotWords words = shot_words(at_guides, w.cast);
+    const std::string stem = to_utf8(w.pr->dir / ".attome" / "frames" /
+                                     fs::path(std::u8string(w.ref.shot.begin(), w.ref.shot.end())).concat("_key" + std::to_string(n) + "_" + new_id("f").substr(2, 10)));
+    const std::string path = stem + ".png", start_path = stem + "_start.png", map_path = stem + "_strength.png";
+    ATM_CHECK(media::write_png(start_path, start.bgrx.data(), W, H));
+    ATM_CHECK(write_grey(map_path, grey, W, H));
+    json image = {{"prompt", what + " " + (words.poses.empty() ? "" : words.poses + " ") + w.prompt + (words.plain.empty() ? "" : "\n\n" + words.plain)},
+                  {"start_image", start_path}, {"strength_map", map_path}, {"output", path}}; // the size: as the first frame was made
+    if (frame.value("seed", json()).is_number_integer())
+      image["seed"] = frame["seed"];
+    if (!frame.value("image_model", std::string()).empty())
+      image["model"] = frame["image_model"];
+    ATM_TRY(json made, gen_image(image));
+    // 7. The check: outside what may change it must still be the first frame, or it is another room (Step 9's end picture) and dropped.
+    double outside = 0.0;
+    {
+      auto a = media::read_still(path, 384, 384), b = media::read_still(first, 384, 384);
+      if (a && b && a->width == b->width && a->height == b->height) {
+        double sum = 0.0;
+        size_t count = 0;
+        for (int y = 0; y < a->height; ++y)
+          for (int x = 0; x < a->width; ++x) {
+            const int mx = std::min(W - 1, x * W / a->width), my = std::min(H - 1, y * H / a->height);
+            if (map[size_t(my) * W + mx] > 0.01f)
+              continue;
+            const size_t i = size_t(y) * a->width + x;
+            sum += std::abs(int(a->nv12[i]) - int(b->nv12[i]));
+            ++count;
+          }
+        outside = count ? sum / double(count) : 0.0;
+      }
+    }
+    // And she must be in it where she was put (FILM_LAB 68: at 0.8 the picture model once painted the wall over her).
+    double her_change = 0.0;
+    {
+      auto a = media::read_still(path, W, H);
+      if (a && a->width == W && a->height == H) {
+        std::vector<uint8_t> was(media::nv12_size(W, H));
+        media::bgrx_to_nv12(f.bgrx.data(), W, H, was.data());
+        double sum = 0.0;
+        size_t count = 0;
+        for (size_t i = 0; i < size_t(W) * size_t(H); ++i)
+          if (her_area[i] > 0.0f)
+            sum += std::abs(int(a->nv12[i]) - int(was[i])), ++count;
+        her_change = count ? sum / double(count) : 0.0;
+      }
+    }
+    const double limit = params.value("keyframe_outside", 6.0);
+    json one = {{"t", k["t"]}, {"seconds", k["seconds"]}, {"who", who}, {"behind", behind}, {"words", what}, {"path", path},
+                {"seed", made.value("seed", json())}, {"from", first}, {"layout", layout},
+                {"checks", {{"outside", r3(outside)}, {"found", r3(her.score)}, {"found_agree", r3(agree)}, {"scale", r3(her.scale)},
+                            {"box", {r3(o[0]), r3(o[1]), r3(o[2]), r3(o[3])}}}}};
+    one["checks"]["her_change"] = r3(her_change);
+    if (her_change < 10.0) {
+      warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") does not show her where she was put: it is not used.");
+      one["dropped"] = true;
+    } else if (outside > limit) {
+      warnings.push_back("The keyframe at " + one_decimal(k.value("seconds", 0.0)) + " s (" + what + ") changed the room around her (" + one_decimal(outside) +
+                         " steps of light on average): it is not used. The video is made without it.");
+      one["dropped"] = true;
+    }
+    out.push_back(std::move(one));
+  }
+  ops.push_back(set_op(w.ref.shot, w.shot, "keyframes", out));
+  return out;
+}
+
   // shot.generate {project, shot, scene?, prompt?, model?, image_model?, strength?, seconds?, megapixels?, seed?, new_frame?, run?}
 Result<json> Engine::Impl::shot_generate(const json &params) {
   ATM_PROFILE_SCOPE("api.shot_generate");
@@ -1002,6 +1507,19 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
     }
   }
   const std::string last = end_frame.is_object() ? end_frame.value("path", std::string()) : std::string();
+  // Keyframes (Step 15): the moments someone is behind a thing, as pictures made from the first frame, shown to the video model there.
+  json keyframes = json::array(), keyframes_used = json::array();
+  if (gen::action_moves(w.scene, w.shot)) {
+    ATM_TRY(json made, shot_keyframes(w, params, frame, guides, seconds, ops, warnings));
+    keyframes = std::move(made);
+    for (const json &k : keyframes)
+      if (!k.value("dropped", false))
+        keyframes_used.push_back({{"path", k["path"]}, {"at", k["seconds"]}});
+    if (!keyframes_used.empty() && !decl->takes("keyframes")) {
+      warnings.push_back("The video model " + model + " cannot be shown pictures inside the clip: the keyframes are made but not used. A MiniMax H3 model takes them.");
+      keyframes_used = json::array();
+    }
+  }
 
   // 2. The clip: made the first time, then the same clip with the new first frame and words, run again (another Take).
   // The start pose first (a model takes a pose said first, Step 5), the words of the shot, the action, then the camera's move.
@@ -1097,6 +1615,8 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
       create["seconds"] = seconds;
     if (!last.empty())
       create["end_image"] = last;
+    if (!keyframes_used.empty())
+      create["keyframes"] = keyframes_used;
     ops.push_back({{"op", w.shot.contains("clip") ? "replace" : "add"}, {"path", w.ref.shot + "/clip"}, {"value", "$new:clip"}});
     create["extra_ops"] = std::move(ops);
     ATM_TRY(json made, gen_create_clip(create));
@@ -1111,6 +1631,21 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
       ops.push_back({{"op", inputs.contains("end_image") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/end_image"}, {"value", last}});
     else if (inputs.contains("end_image"))
       ops.push_back({{"op", "remove"}, {"path", clip + "/media_ref/inputs/end_image"}});
+    json key_paths = json::array(), key_at = json::array();
+    const json face = media.value("workflow", json::object()).value("exposed", json::object()).value("inputs", json::object());
+    if (!keyframes_used.empty() && (!face.contains("keyframes") || !face.contains("keyframe_at")))
+      warnings.push_back("The shot's clip was made with a workflow that takes no keyframes, so they are not used. Generate again with new_clip "
+                         "(the clip there is stays) to make one that does.");
+    else
+      for (const json &k : keyframes_used)
+        key_paths.push_back(k["path"]), key_at.push_back(k["at"]);
+    for (const auto &[port, value] : {std::pair<const char *, json>{"keyframes", key_paths}, {"keyframe_at", key_at}}) {
+      const std::string at = clip + "/media_ref/inputs/" + port;
+      if (!value.empty())
+        ops.push_back({{"op", inputs.contains(port) ? "replace" : "add"}, {"path", at}, {"value", value}});
+      else if (inputs.contains(port))
+        ops.push_back({{"op", "remove"}, {"path", at}});
+    }
     ops.push_back({{"op", inputs.contains("prompt") ? "replace" : "add"}, {"path", clip + "/media_ref/inputs/prompt"}, {"value", clip_prompt}});
     ops.push_back({{"op", media.contains("shot") ? "replace" : "add"}, {"path", clip + "/media_ref/shot"}, {"value", link}});
     ops.push_back(clip_gain_op(clip, node, sound == "model" ? 0.0 : -96.0));
@@ -1121,6 +1656,8 @@ Result<json> Engine::Impl::shot_generate(const json &params) {
   answer["clip"] = clip;
   if (!last.empty())
     answer["end_frame"] = last;
+  if (!keyframes.empty())
+    answer["keyframes"] = keyframes;
   if (!warnings.empty())
     answer["warnings"] = std::move(warnings);
 
@@ -1302,7 +1839,7 @@ Result<json> Engine::Impl::scene_generate(const json &params) {
   job->detail = frames.empty() ? "Starting the videos" : "Making the first frame of " + frames.front().name;
   jobs[job->id] = job;
   json shot_params = json::object();
-  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words"})
+  for (const char *key : {"seconds", "megapixels", "seed", "sequence", "settings", "end_frame", "move_words", "keyframes", "keyframe_strength"})
     if (params.contains(key))
       shot_params[key] = params[key];
   shot_params["model"] = model;

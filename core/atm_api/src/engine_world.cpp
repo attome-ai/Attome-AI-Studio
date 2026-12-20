@@ -46,6 +46,8 @@ json listed_shot(const std::string &id, const json &shot, const json &scene, con
   for (const char *key : {"frame", "end_frame", "camera_end"})
     if (shot.value(key, json()).is_object())
       out[key] = shot[key];
+  if (shot.value("keyframes", json()).is_array()) // World Step 15
+    out["keyframes"] = shot["keyframes"];
   if (gen::camera_moves(shot))
     out["move"] = gen::camera_move_words(shot, 5.0);
   if (gen::camera_follows(shot)) { // Step 12: whom it follows, how, and the follow in words at the shot's length

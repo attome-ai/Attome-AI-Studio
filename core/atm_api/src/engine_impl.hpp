@@ -529,6 +529,9 @@ struct Engine::Impl {
   // left, one more with the next seed (a new file; both kept), and keeps the one with fewer problems. Answers the frame as a shot
   // keeps it without its layout: {path, seed, image_model, checks{unpainted, layout, problems}, tried?}.
   Result<json> checked_frame(json image, const json &guides, int retries);
+  // The keyframes of a shot (World Step 15): pictures made from its first frame of the moments someone is behind a thing.
+  Result<json> shot_keyframes(const ShotWork &w, const json &params, const json &frame, const json &guides, double seconds, json &ops,
+                              json &warnings);
   // The 3D drawing of shot.render (engine_guides.cpp): made on first use, kept with the models it has on the GPU.
   struct GuideModel {
     fs::file_time_type written;

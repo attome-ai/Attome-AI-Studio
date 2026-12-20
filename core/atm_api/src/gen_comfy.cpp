@@ -154,6 +154,7 @@ struct H3Media {
   std::string start_image, end_image, continue_from;
   std::vector<std::string> voices; // one sample for each speaker, in the order the prompt's <Audio N> count (uploaded names)
   std::vector<std::string> references; // pictures the model must reproduce as they are (uploaded names)
+  std::vector<std::pair<std::string, int>> keyframes; // pictures inside the clip (World Step 15): uploaded name, frame
   int continue_frames = 0;       // frames in the clip continued from
   double continue_seconds = 0.0; // its length
 };
@@ -252,6 +253,15 @@ json h3_graph(const gen::StepRequest &r, const H3Media &media, const std::string
     g["cond"] = node("MiniMaxH3ImageToVideo", std::move(cond));
   }
   json conditioning = start_guide.is_null() ? json{"cond", 0} : start_guide;
+  // Pictures inside the clip (World Step 15: the moment someone is behind a thing): one more anchored frame each, in either way
+  // above (MiniMaxH3ImageToVideo keeps its first and last pictures in the same list of anchored frames).
+  for (size_t n = 0; n < media.keyframes.size(); ++n) {
+    const std::string load = "key" + std::to_string(n), guide = "key_guide" + std::to_string(n);
+    g[load] = node("LoadImage", {{"image", media.keyframes[n].first}});
+    g[guide] = node("MiniMaxH3AddGuide", {{"positive", conditioning}, {"latent", {"cond", 1}}, {"frame_idx", std::clamp(media.keyframes[n].second + (media.continue_from.empty() ? 0 : kOverlapFrames), 1, length - 2)},
+                                          {"vae", {"vae", 0}}, {"image", {load, 0}}});
+    conditioning = {guide, 0};
+  }
   if (!media.continue_from.empty()) {
     const int frames = std::max(media.continue_frames, kOverlapFrames);
     const double tail = double(kOverlapFrames) / 24.0;
@@ -379,6 +389,14 @@ Result<gen::StepResult> ComfyProvider::run(const gen::StepRequest &r) {
   if (!speech) {
     ATM_TRY(media.start_image, upload("start_image"));
     ATM_TRY(media.end_image, upload("end_image"));
+    if (const auto k = r.inputs.find("keyframes"); k != r.inputs.end() && k->is_array()) { // with keyframe_at: seconds into the clip
+      const json at = r.inputs.value("keyframe_at", json::array());
+      for (size_t n = 0; n < k->size(); ++n)
+        if ((*k)[n].is_string() && n < at.size() && at[n].is_number()) {
+          ATM_TRY(std::string name, upload_file((*k)[n].get<std::string>(), "key" + std::to_string(n)));
+          media.keyframes.emplace_back(std::move(name), int(std::lround(at[n].get<double>() * 24.0)));
+        }
+    }
     if (const auto v = r.inputs.find("voice"); v != r.inputs.end() && v->is_array()) { // several speakers
       int n = 0;
       for (const json &one : *v)

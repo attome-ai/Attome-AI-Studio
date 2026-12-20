@@ -1535,6 +1535,149 @@ TEST_CASE("world: a first frame that keeps the room: the areas, floor lines and 
   fs::remove_all(dir, ec);
 }
 
+TEST_CASE("world: keyframes of a walk behind a thing, and a room that reaches the camera (Step 15)", "[world][gpu][gen]") {
+  // The moments worth a keyframe: she walks behind the table, as the camera sees it.
+  const json cast = {{"chr_mara", {{"name", "Mara"}, {"kind", "character"}}},
+                     {"chr_table", {{"name", "Table"}, {"kind", "prop"}, {"stand_in", {{"shape", "table"}, {"size_m", {1.4, 0.75, 0.8}}}}}}};
+  const json camera = {{"camera", {{"position", {0, 1.6, -6}}, {"target", {0, 1.0, 0.5}}, {"lens_mm", 28}}}};
+  json scene = {{"placements",
+                 {{"plc_table", {{"entry", "chr_table"}, {"position", {0, 0, 0}}}},
+                  {"plc_mara", {{"entry", "chr_mara"}, {"position", {-2.6, 0, -0.2}},
+                                {"end", {{"position", {2.6, 0, 1.1}}, {"via", {{-1.2, 0, 1.0}, {1.2, 0, 1.0}}}}}}}}}};
+  json times = atm::gen::keyframe_times(scene, camera, cast, 6.0);
+  REQUIRE(times.size() == 1);
+  CHECK(times[0]["who"] == "plc_mara");
+  CHECK(times[0]["behind"] == "plc_table");
+  CHECK(times[0]["t"].get<double>() > 0.3);
+  CHECK(times[0]["t"].get<double>() < 0.7);
+  CHECK(times[0]["seconds"].get<double>() >= 1.0);
+  CHECK(times[0]["words"] == "Mara is behind the table, half hidden by it.");
+  CHECK(atm::gen::keyframe_times(scene, camera, cast, 1.5).empty()); // no time outside the first and last second
+  json in_front = scene;
+  in_front["placements"]["plc_mara"]["end"] = {{"position", {2.6, 0, -1.5}}};
+  in_front["placements"]["plc_mara"]["position"] = {-2.6, 0, -1.5};
+  CHECK(atm::gen::keyframe_times(in_front, camera, cast, 6.0).empty());
+  json three = scene; // behind three tables in a row: the two most hidden, in time order
+  three["placements"]["plc_t2"] = {{"entry", "chr_table"}, {"position", {-2.2, 0, 0}}};
+  three["placements"]["plc_t3"] = {{"entry", "chr_table"}, {"position", {2.2, 0, 0}}};
+  three["placements"]["plc_mara"] = {{"entry", "chr_mara"}, {"position", {-4.5, 0, 1.0}}, {"end", {{"position", {4.5, 0, 1.0}}}}};
+  times = atm::gen::keyframe_times(three, camera, cast, 10.0);
+  REQUIRE(times.size() == 2);
+  CHECK(times[0]["t"].get<double>() < times[1]["t"].get<double>());
+
+  _putenv_s("ATTOME_MOCK_ENGINE", "1");
+  struct Unset {
+    ~Unset() { _putenv_s("ATTOME_MOCK_ENGINE", ""); }
+  } unset;
+  const fs::path dir = fs::temp_directory_path() / atm::new_id("attome-keys");
+  fs::create_directories(dir);
+  atm::api::EngineConfig cfg;
+  cfg.models_dir = (dir / "models").string();
+  cfg.providers = {std::make_shared<atm::api::MockProvider>()};
+  Engine e(cfg);
+  const std::string project = (dir / "Film.attome").string();
+  ok(e, "project.create", {{"path", project}, {"rate", "24"}, {"canvas", "320x176"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Mara"}, {"description", "a woman in a red coat"}});
+  ok(e, "character.create", {{"project", project}, {"name", "Table"}, {"kind", "prop"}, {"description", "a wooden table"}});
+  ok(e, "character.update", {{"project", project}, {"character", "Table"}, {"stand_in", {{"shape", "table"}, {"size_m", {1.4, 0.75, 0.8}}}}});
+  ok(e, "character.create", {{"project", project}, {"name", "Kitchen"}, {"kind", "location"}, {"description", "a kitchen"}});
+  ok(e, "character.update", {{"project", project}, {"character", "Kitchen"}, {"stand_in", {{"shape", "room"}, {"size_m", {9, 2.8, 5}}}}});
+  ok(e, "character.create", {{"project", project}, {"name", "Street"}, {"kind", "location"}, {"description", "a street"}});
+  ok(e, "character.update", {{"project", project}, {"character", "Street"}, {"stand_in", {{"shape", "street"}, {"size_m", {9, 0, 5}}}}});
+  ok(e, "scene.create", {{"project", project}, {"name", "Round"}, {"place", json::array({{{"entry", "Table"}, {"position", {0, 0, 0}}}})}});
+  ok(e, "scene.update", {{"project", project}, {"scene", "Round"},
+                         {"place", json::array({{{"entry", "Mara"}, {"position", {-2.6, 0, -0.2}}, {"turn", 90},
+                                                 {"end", {{"position", {2.6, 0, 1.1}}, {"via", {{-1.2, 0, 1.0}, {1.2, 0, 1.0}}}}}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Round"}, {"name", "Round"}, {"prompt", "A kitchen."}, {"camera", camera["camera"]}});
+  auto drawn = e.call("shot.render", {{"project", project}, {"shot", "Round"}});
+  if (!drawn && drawn.error().code == atm::ErrorCode::WorkerUnavailable) {
+    WARN("No graphics card that draws here: the keyframes are not checked.");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    return;
+  }
+  REQUIRE(drawn);
+
+  // Off by default: none made.
+  const json base = {{"project", project}, {"shot", "Round"}, {"run", false}, {"model", "attome-mock"}, {"retries", 0}};
+  json p = base;
+  json made = ok(e, "shot.generate", p);
+  CHECK(!made.contains("keyframes"));
+  // auto: one, from the first frame (the mock's is the guide, so she is found), its start picture and map beside it, given to the clip.
+  p["keyframes"] = "auto";
+  made = ok(e, "shot.generate", p);
+  REQUIRE(made.contains("keyframes"));
+  REQUIRE(made["keyframes"].size() == 1);
+  json key = made["keyframes"][0];
+  CHECK(!key.value("dropped", false));
+  const std::string key_path = key["path"].get<std::string>();
+  CHECK(fs::is_regular_file(u8path(key_path)));
+  CHECK(fs::is_regular_file(u8path(key_path.substr(0, key_path.size() - 4) + "_start.png")));
+  CHECK(key["checks"]["found_agree"].get<double>() > 0.6);
+  CHECK(key["checks"]["her_change"].get<double>() >= 10.0);
+  CHECK(key["checks"]["outside"].get<double>() < 6.0);
+  const auto map = atm::media::read_still(key_path.substr(0, key_path.size() - 4) + "_strength.png", 0, 0);
+  REQUIRE(map);
+  CHECK(int(map->nv12[0]) <= 17); // nothing may change in the corner (NV12's black is 16)
+  json clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"]["media_ref"]["inputs"];
+  REQUIRE(clip.contains("keyframes"));
+  CHECK(clip["keyframes"][0] == key_path);
+  CHECK(clip["keyframe_at"][0] == key["seconds"]);
+  // Asked again with nothing changed: the same keyframe.
+  made = ok(e, "shot.generate", p);
+  CHECK(made["keyframes"][0]["path"] == key_path);
+  // One that changed the room is not used (here: any change counts), and the clip loses its keyframes.
+  p["keyframe_outside"] = 0.0;
+  p["new_keyframes"] = true;
+  made = ok(e, "shot.generate", p);
+  CHECK(made["keyframes"][0]["dropped"] == true);
+  bool said = false;
+  for (const json &warn : made.value("warnings", json::array()))
+    said = said || warn.get<std::string>().find("changed the room") != std::string::npos;
+  CHECK(said);
+  clip = ok(e, "project.get", {{"project", project}, {"id", made["clip"]}})["object"]["media_ref"]["inputs"];
+  CHECK(!clip.contains("keyframes"));
+  // The seconds given: at those.
+  p = base;
+  p["keyframes"] = json::array({2.0});
+  made = ok(e, "shot.generate", p);
+  CHECK(made["keyframes"][0]["seconds"] == 2.0);
+  p["keyframes"] = json::array({0.1});
+  CHECK(err(e, "shot.generate", p).rule == "E_PARAM");
+  p["keyframes"] = "sometimes";
+  CHECK(err(e, "shot.generate", p).rule == "E_PARAM");
+  // gen.create_clip takes them for a model that does, and checks them.
+  CHECK(err(e, "gen.create_clip", {{"project", project}, {"prompt", "x"}, {"model", "attome-mock"}, {"keyframes", {{{"path", key_path}}}}}).rule == "E_PARAM");
+  ok(e, "gen.create_clip", {{"project", project}, {"prompt", "x"}, {"model", "attome-mock"}, {"keyframes", {{{"path", key_path}, {"at", 1.5}}}}});
+
+  // A room in front of a camera outside it: its floor goes on to the bottom of the frame. A street does not.
+  ok(e, "scene.create", {{"project", project}, {"name", "Rooms"},
+                         {"place", json::array({{{"entry", "Kitchen"}, {"position", {0, 0, 0.5}}, {"turn", 180}}, {{"entry", "Table"}, {"position", {0, 0, 0}}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Rooms"}, {"name", "Room wide"}, {"prompt", "A kitchen."}, {"camera", camera["camera"]}});
+  const auto bottom_luma = [&](const json &r) {
+    const auto still_pic = atm::media::read_still(r["colour"].get<std::string>(), 0, 0);
+    REQUIRE(still_pic);
+    return int(still_pic->nv12[size_t(still_pic->height - 2) * size_t(still_pic->width) + size_t(still_pic->width / 2)]);
+  };
+  const json room = ok(e, "shot.render", {{"project", project}, {"shot", "Room wide"}});
+  CHECK(room.value("room_reaches_camera", false));
+  ok(e, "shot.create", {{"project", project}, {"scene", "Round"}, {"name", "Bare"}, {"prompt", "A kitchen."}, {"camera", camera["camera"]}});
+  const json bare = ok(e, "shot.render", {{"project", project}, {"shot", "Bare"}, {"floor_lines", false}});
+  const json room_plain = ok(e, "shot.render", {{"project", project}, {"shot", "Room wide"}, {"floor_lines", false}});
+  CHECK(bottom_luma(room_plain) != bottom_luma(bare)); // the room's floor colour, not the grey ground
+  ok(e, "scene.create", {{"project", project}, {"name", "Streets"},
+                         {"place", json::array({{{"entry", "Street"}, {"position", {0, 0, 0.5}}}, {{"entry", "Table"}, {"position", {0, 0, 0}}}})}});
+  ok(e, "shot.create", {{"project", project}, {"scene", "Streets"}, {"name", "Street wide"}, {"prompt", "A street."}, {"camera", camera["camera"]}});
+  const json street = ok(e, "shot.render", {{"project", project}, {"shot", "Street wide"}});
+  CHECK(!street.contains("room_reaches_camera"));
+  bool bottom_said = false;
+  for (const json &warn : street.value("warnings", json::array()))
+    bottom_said = bottom_said || warn.get<std::string>().find("bare ground in front of Street") != std::string::npos;
+  CHECK(bottom_said);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("world: a person without a model stands in the guides as a figure in their colours and pose, and the words say the pose", "[world][gpu]") {
   World w;
   // The stand-in as the Tools keep it: given fields over the defaults, colours one by one, null back to the defaults.

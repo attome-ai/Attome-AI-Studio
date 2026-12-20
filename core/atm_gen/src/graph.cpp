@@ -20,6 +20,7 @@ constexpr PortDef kShotInputs[] = {
     {"prompt", T::text, true},  {"start_image", T::image},  {"end_image", T::image}, {"references", T::image, false, true},
     {"seed", T::integer},       {"seconds", T::number},     {"width", T::integer},   {"height", T::integer},
     {"voice", T::audio, false, true}, {"continue_from", T::video}, // voice: one sample for each speaker
+    {"keyframes", T::image, false, true}, {"keyframe_at", T::number, false, true}, // pictures inside the clip, at these seconds
 };
 constexpr PortDef kShotOutputs[] = {{"video", T::video}, {"audio", T::audio}};
 constexpr PortDef kEncodeInputs[] = {{"prompt", T::text, true}};
@@ -28,6 +29,7 @@ constexpr PortDef kSampleInputs[] = {
     {"conditioning", T::conditioning, true}, {"start_image", T::image}, {"end_image", T::image},
     {"references", T::image, false, true},   {"seed", T::integer},      {"seconds", T::number},
     {"width", T::integer},                   {"height", T::integer},
+    {"keyframes", T::image, false, true},    {"keyframe_at", T::number, false, true},
 };
 constexpr PortDef kSampleOutputs[] = {{"latent", T::latent}};
 constexpr PortDef kDecodeInputs[] = {{"latent", T::latent, true}};

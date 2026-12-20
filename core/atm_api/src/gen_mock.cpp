@@ -54,6 +54,15 @@ json sample(const gen::StepRequest &r, const std::string &prompt) {
     if (const auto it = r.inputs.find(port); it != r.inputs.end() && it->is_string())
       if (auto bytes = storage::read_file(to_path(it->get<std::string>())))
         latent[port] = blake3_hex(*bytes);
+  // Pictures inside the clip (World Step 15) and their times change it too.
+  if (const auto it = r.inputs.find("keyframes"); it != r.inputs.end() && it->is_array()) {
+    std::string keys;
+    for (const json &k : *it)
+      if (k.is_string())
+        if (auto bytes = storage::read_file(to_path(k.get<std::string>())))
+          keys += blake3_hex(*bytes);
+    latent["end_image"] = latent.value("end_image", std::string()) + keys + r.inputs.value("keyframe_at", json::array()).dump();
+  }
   return latent;
 }
 
@@ -112,7 +121,7 @@ MockProvider::MockProvider() {
   const json declaration = {
       {"id", kMockModel},
       {"kinds", {"generate_video", "encode_prompt", "sample", "decode"}},
-      {"accepts", {"start_image", "end_image", "references"}},
+      {"accepts", {"start_image", "end_image", "references", "keyframes"}},
       {"seconds", {{"min", 0.1}, {"max", 15}}},
       {"sizes", {{"multiple", 16}, {"max_pixels", 2088960}}},
       {"needs_files", false},
